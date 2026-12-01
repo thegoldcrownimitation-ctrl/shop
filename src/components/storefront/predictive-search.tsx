@@ -5,6 +5,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { Search, X, Loader2, ArrowRight, Sparkles, Gem } from "lucide-react";
 import { commerce } from "@/services/commerce";
 import { type Product, money } from "@/data/store";
+import { shopifyImageUrl } from "@/lib/shopify-image";
 
 interface PredictiveSearchProps {
   isOpen: boolean;
@@ -304,7 +305,7 @@ export function PredictiveSearchModal({ isOpen, onClose }: PredictiveSearchProps
                               className="search-result-item"
                             >
                               <img
-                                src={product.image}
+                                src={shopifyImageUrl(product.image, 140)}
                                 alt=""
                                 width={70}
                                 height={88}

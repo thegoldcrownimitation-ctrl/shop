@@ -4,12 +4,27 @@
  */
 import type { ReactNode } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { CartProvider, useCart } from "@/components/storefront/cart-context";
+import { CartDrawer } from "@/components/storefront/cart-drawer";
+import { CartPage } from "@/components/storefront/cart-page";
 import { getPersistedCartId, persistCartId } from "@/services/shopify-cart";
 
+const customerState = vi.hoisted(() => ({
+  customer: null as { email: string } | null,
+  token: null as string | null,
+}));
 vi.mock("@/components/storefront/customer-context", () => ({
-  useCustomer: () => ({ customer: null, token: null }),
+  useCustomer: () => customerState,
+}));
+
+vi.mock("@tanstack/react-router", () => ({
+  Link: ({ children, to, ...rest }: { children: ReactNode; to: string; [k: string]: unknown }) => (
+    <a href={to} {...(rest as Record<string, string>)}>
+      {children}
+    </a>
+  ),
+  useRouterState: () => "/cart",
 }));
 
 // ─── Fake Storefront cart backend ─────────────────────────────────────────────
@@ -86,6 +101,13 @@ function createFakeShopify() {
           lines: [],
           discountCodes: [],
         };
+        for (const input of (v["lines"] as { merchandiseId: string; quantity: number }[]) ?? []) {
+          created.lines.push({
+            id: `gid://shopify/CartLine/${nextLine++}`,
+            merchandiseId: input.merchandiseId,
+            quantity: input.quantity,
+          });
+        }
         carts.set(created.id, created);
         return { cartCreate: payload(created) };
       }
@@ -102,6 +124,24 @@ function createFakeShopify() {
             });
         }
         return { cartLinesAdd: payload(cart) };
+      }
+      case "CartLinesUpdate": {
+        if (!cart) return { cartLinesUpdate: gone };
+        for (const input of v["lines"] as { id: string; quantity: number }[]) {
+          const line = cart.lines.find((l) => l.id === input.id);
+          if (line) line.quantity = input.quantity;
+        }
+        return { cartLinesUpdate: payload(cart) };
+      }
+      case "CartLinesRemove": {
+        if (!cart) return { cartLinesRemove: gone };
+        const removeIds = new Set(v["lineIds"] as string[]);
+        cart.lines = cart.lines.filter((l) => !removeIds.has(l.id));
+        return { cartLinesRemove: payload(cart) };
+      }
+      case "CartBuyerIdentityUpdate": {
+        if (!cart) return { cartBuyerIdentityUpdate: gone };
+        return { cartBuyerIdentityUpdate: payload(cart) };
       }
       case "CartDiscountCodesUpdate": {
         if (!cart) return { cartDiscountCodesUpdate: gone };
@@ -135,6 +175,8 @@ const wrapper = ({ children }: { children: ReactNode }) => <CartProvider>{childr
 describe("CartProvider (Shopify mode)", () => {
   beforeEach(() => {
     localStorage.clear();
+    customerState.customer = null;
+    customerState.token = null;
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -212,5 +254,142 @@ describe("CartProvider (Shopify mode)", () => {
       await result.current.applyDiscount("SAVE10");
     });
     expect(result.current.discountCodes).toEqual([{ code: "SAVE10", applicable: true }]);
+  });
+
+  it("updates and removes cart lines, and rebuilds an expired cart on update", async () => {
+    const shopify = createFakeShopify();
+    const { result } = renderHook(() => useCart(), { wrapper });
+    await act(async () => {
+      await result.current.addItem("gid://shopify/ProductVariant/1", 1);
+      await result.current.addItem("gid://shopify/ProductVariant/2", 1);
+    });
+    const firstLineId = result.current.lines[0]!.lineId!;
+    const secondLineId = result.current.lines[1]!.lineId!;
+
+    await act(async () => {
+      await result.current.updateItem(firstLineId, 3);
+    });
+    expect(result.current.count).toBe(4);
+
+    // Expire the cart, then update the second line: CartProvider rebuilds with the new quantity.
+    const oldId = getPersistedCartId()!;
+    shopify.carts.delete(oldId);
+    await act(async () => {
+      await result.current.updateItem(secondLineId, 2);
+    });
+    expect(getPersistedCartId()).not.toBe(oldId);
+    expect(result.current.count).toBe(5);
+
+    const rebuiltFirstId = result.current.lines[0]!.lineId!;
+    await act(async () => {
+      await result.current.updateItem(rebuiltFirstId, 0);
+    });
+    expect(result.current.lines).toHaveLength(1);
+    expect(result.current.count).toBe(2);
+  });
+
+  it("clears the cart and buyer identity when the customer signs out", async () => {
+    customerState.customer = { email: "asha@example.com" };
+    customerState.token = "legacy-tok";
+    createFakeShopify();
+
+    const { result, rerender } = renderHook(() => useCart(), { wrapper });
+    await act(async () => {
+      await result.current.addItem("gid://shopify/ProductVariant/1", 2);
+    });
+    expect(result.current.count).toBe(2);
+    expect(getPersistedCartId()).not.toBeNull();
+
+    customerState.customer = null;
+    customerState.token = null;
+    rerender();
+
+    await waitFor(() => expect(result.current.count).toBe(0));
+    expect(result.current.lines).toEqual([]);
+    expect(getPersistedCartId()).toBeNull();
+  });
+
+  it("keeps the saved cart id when restore fails and recovers on reloadCart", async () => {
+    persistCartId("gid://shopify/Cart/keep");
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("", { status: 401 }),
+    );
+    const { result } = renderHook(() => useCart(), { wrapper });
+    await waitFor(() => expect(result.current.status).toBe("error"));
+    expect(getPersistedCartId()).toBe("gid://shopify/Cart/keep");
+
+    const shopify = createFakeShopify();
+    shopify.carts.set("gid://shopify/Cart/keep", {
+      id: "gid://shopify/Cart/keep",
+      lines: [{ id: "l1", merchandiseId: "gid://shopify/ProductVariant/1", quantity: 2 }],
+      discountCodes: [],
+    });
+
+    await act(async () => {
+      await result.current.reloadCart();
+    });
+    expect(result.current.status).toBe("ready");
+    expect(result.current.count).toBe(2);
+  });
+
+  it("rebuilds an expired cart before checkout instead of sending the shopper straight to payment", async () => {
+    const shopify = createFakeShopify();
+    const { result } = renderHook(() => useCart(), { wrapper });
+    await act(async () => {
+      await result.current.addItem("gid://shopify/ProductVariant/1", 1);
+    });
+    shopify.carts.delete(getPersistedCartId()!);
+
+    await act(async () => {
+      await result.current.openCheckout();
+    });
+
+    expect(result.current.notice).toMatch(/restored your items/i);
+    expect(result.current.isCheckingOut).toBe(false);
+    expect(result.current.count).toBe(1);
+  });
+
+  it("prevents an empty-bag flash while restoring and renders CartDrawer focus trap", async () => {
+    persistCartId("gid://shopify/Cart/pending");
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      () => new Promise(() => {}), // stays pending in restoring state
+    );
+    render(
+      <CartProvider>
+        <CartPage />
+        <CartDrawer />
+      </CartProvider>,
+    );
+    expect(await screen.findByText("Loading your bag…")).toBeInTheDocument();
+    expect(screen.queryByText("A little sparkle is missing")).not.toBeInTheDocument();
+
+    // Open drawer and verify Escape closes it
+    vi.restoreAllMocks();
+    const shopify = createFakeShopify();
+    shopify.carts.set("gid://shopify/Cart/1", {
+      id: "gid://shopify/Cart/1",
+      lines: [{ id: "l1", merchandiseId: "gid://shopify/ProductVariant/1", quantity: 1 }],
+      discountCodes: [],
+    });
+    persistCartId("gid://shopify/Cart/1");
+    function DrawerTrigger() {
+      const { openDrawer } = useCart();
+      return (
+        <button type="button" onClick={openDrawer}>
+          Open bag
+        </button>
+      );
+    }
+    render(
+      <CartProvider>
+        <DrawerTrigger />
+        <CartDrawer />
+      </CartProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Open bag" }));
+    const dialog = await screen.findByRole("dialog", { name: "Shopping Bag" });
+    expect(dialog).toHaveAttribute("aria-modal", "true");
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 });

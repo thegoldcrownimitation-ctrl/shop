@@ -2,9 +2,10 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ArrowRight, ArrowUpRight, Crown, Gem, Sparkles, Instagram } from "lucide-react";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
-import { campaign, categories, products as demoProducts, brand, type Product } from "@/data/store";
+import { campaign, categories, brand, type Product } from "@/data/store";
 import { commerce } from "@/services/commerce";
 import { isShopifyConfigured } from "@/lib/shopify";
+import { shopifyImageUrl, shopifySrcSet } from "@/lib/shopify-image";
 import { ProductCard } from "@/components/storefront/product-card";
 import { ProductGridSkeleton } from "@/components/storefront/product-grid-skeleton";
 import { Newsletter } from "@/components/storefront/newsletter";
@@ -69,9 +70,9 @@ function HomePage() {
     if (!isShopifyConfigured) return;
     setLoading(true);
     commerce
-      .listProducts()
-      .then((all) => {
-        setFeaturedProducts(all.slice(0, 8));
+      .listFeaturedProducts(8)
+      .then((items) => {
+        setFeaturedProducts(items);
       })
       .catch(() => setFeaturedProducts([]))
       .finally(() => setLoading(false));
@@ -138,7 +139,9 @@ function HomePage() {
                 <div className="image-wrap">
                   {src && !brokenImages[src] ? (
                     <img
-                      src={src}
+                      src={shopifyImageUrl(src, 640)}
+                      srcSet={shopifySrcSet(src, [360, 640, 960])}
+                      sizes="(max-width: 639px) 46vw, (max-width: 1023px) 30vw, 19vw"
                       alt={`${c.name} collection`}
                       width={1024}
                       height={1280}
@@ -261,7 +264,9 @@ function HomePage() {
                 aria-label="Visit The Gold Crown on Instagram"
               >
                 <img
-                  src={p.image}
+                  src={shopifyImageUrl(p.image, 640)}
+                  srcSet={shopifySrcSet(p.image, [360, 640, 960])}
+                  sizes="(max-width: 639px) 92vw, 30vw"
                   alt={`${p.name} — editorial image`}
                   width={1024}
                   height={1280}

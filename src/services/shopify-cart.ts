@@ -156,7 +156,8 @@ const CART_FIELDS = /* GraphQL */ `
 
 const CART_CREATE = /* GraphQL */ `
   ${CART_FIELDS}
-  mutation CartCreate($lines: [CartLineInput!]) {
+  mutation CartCreate($lines: [CartLineInput!], $country: CountryCode = IN, $language: LanguageCode = EN)
+  @inContext(country: $country, language: $language) {
     cartCreate(input: { lines: $lines }) {
       cart {
         ...CartFields
@@ -177,7 +178,8 @@ const CART_CREATE = /* GraphQL */ `
 
 const CART_LINES_ADD = /* GraphQL */ `
   ${CART_FIELDS}
-  mutation CartLinesAdd($cartId: ID!, $lines: [CartLineInput!]!) {
+  mutation CartLinesAdd($cartId: ID!, $lines: [CartLineInput!]!, $country: CountryCode = IN, $language: LanguageCode = EN)
+  @inContext(country: $country, language: $language) {
     cartLinesAdd(cartId: $cartId, lines: $lines) {
       cart {
         ...CartFields
@@ -198,7 +200,8 @@ const CART_LINES_ADD = /* GraphQL */ `
 
 const CART_LINES_UPDATE = /* GraphQL */ `
   ${CART_FIELDS}
-  mutation CartLinesUpdate($cartId: ID!, $lines: [CartLineUpdateInput!]!) {
+  mutation CartLinesUpdate($cartId: ID!, $lines: [CartLineUpdateInput!]!, $country: CountryCode = IN, $language: LanguageCode = EN)
+  @inContext(country: $country, language: $language) {
     cartLinesUpdate(cartId: $cartId, lines: $lines) {
       cart {
         ...CartFields
@@ -219,7 +222,8 @@ const CART_LINES_UPDATE = /* GraphQL */ `
 
 const CART_LINES_REMOVE = /* GraphQL */ `
   ${CART_FIELDS}
-  mutation CartLinesRemove($cartId: ID!, $lineIds: [ID!]!) {
+  mutation CartLinesRemove($cartId: ID!, $lineIds: [ID!]!, $country: CountryCode = IN, $language: LanguageCode = EN)
+  @inContext(country: $country, language: $language) {
     cartLinesRemove(cartId: $cartId, lineIds: $lineIds) {
       cart {
         ...CartFields
@@ -240,7 +244,8 @@ const CART_LINES_REMOVE = /* GraphQL */ `
 
 const CART_DISCOUNT_CODES_UPDATE = /* GraphQL */ `
   ${CART_FIELDS}
-  mutation CartDiscountCodesUpdate($cartId: ID!, $discountCodes: [String!]!) {
+  mutation CartDiscountCodesUpdate($cartId: ID!, $discountCodes: [String!]!, $country: CountryCode = IN, $language: LanguageCode = EN)
+  @inContext(country: $country, language: $language) {
     cartDiscountCodesUpdate(cartId: $cartId, discountCodes: $discountCodes) {
       cart {
         ...CartFields
@@ -261,7 +266,8 @@ const CART_DISCOUNT_CODES_UPDATE = /* GraphQL */ `
 
 const CART_BUYER_IDENTITY_UPDATE = /* GraphQL */ `
   ${CART_FIELDS}
-  mutation CartBuyerIdentityUpdate($cartId: ID!, $buyerIdentity: CartBuyerIdentityInput!) {
+  mutation CartBuyerIdentityUpdate($cartId: ID!, $buyerIdentity: CartBuyerIdentityInput!, $country: CountryCode = IN, $language: LanguageCode = EN)
+  @inContext(country: $country, language: $language) {
     cartBuyerIdentityUpdate(cartId: $cartId, buyerIdentity: $buyerIdentity) {
       cart {
         ...CartFields
@@ -282,7 +288,8 @@ const CART_BUYER_IDENTITY_UPDATE = /* GraphQL */ `
 
 const GET_CART = /* GraphQL */ `
   ${CART_FIELDS}
-  query GetCart($cartId: ID!) {
+  query GetCart($cartId: ID!, $country: CountryCode = IN, $language: LanguageCode = EN)
+  @inContext(country: $country, language: $language) {
     cart(id: $cartId) {
       ...CartFields
     }

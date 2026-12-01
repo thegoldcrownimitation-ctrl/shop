@@ -265,17 +265,25 @@ export function Header() {
                       </div>
                     </div>
 
-                    <Link to="/account" onClick={() => setDropdownOpen(false)}>
+                    <Link to="/account" search={{ tab: undefined }} onClick={() => setDropdownOpen(false)}>
                       <User size={15} /> My Account
                     </Link>
 
-                    <a href="/account?tab=orders" onClick={() => setDropdownOpen(false)}>
+                    <Link
+                      to="/account"
+                      search={{ tab: "orders" }}
+                      onClick={() => setDropdownOpen(false)}
+                    >
                       <Package size={15} /> My Orders
-                    </a>
+                    </Link>
 
-                    <a href="/account?tab=addresses" onClick={() => setDropdownOpen(false)}>
+                    <Link
+                      to="/account"
+                      search={{ tab: "addresses" }}
+                      onClick={() => setDropdownOpen(false)}
+                    >
                       <MapPin size={15} /> My Addresses
-                    </a>
+                    </Link>
 
                     <div
                       style={{
@@ -382,24 +390,26 @@ export function Header() {
                         {customer.firstName || customer.displayName || customer.email}
                       </div>
                     </div>
-                    <Link to="/account">
+                    <Link to="/account" search={{ tab: undefined }}>
                       <User size={16} />
                       <span>My Account Overview</span>
                     </Link>
-                    <a
-                      href="/account?tab=orders"
+                    <Link
+                      to="/account"
+                      search={{ tab: "orders" }}
                       style={{ display: "flex", alignItems: "center", gap: "8px" }}
                     >
                       <Package size={16} />
                       <span>My Orders ({customer.orders?.length || 0})</span>
-                    </a>
-                    <a
-                      href="/account?tab=addresses"
+                    </Link>
+                    <Link
+                      to="/account"
+                      search={{ tab: "addresses" }}
                       style={{ display: "flex", alignItems: "center", gap: "8px" }}
                     >
                       <MapPin size={16} />
                       <span>My Addresses ({customer.addresses?.length || 0})</span>
-                    </a>
+                    </Link>
                     <button
                       type="button"
                       onClick={logout}

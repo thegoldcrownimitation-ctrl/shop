@@ -6,14 +6,19 @@
  * Zero static dummy products are returned to customers.
  */
 
-import type { Product, ShopifyCollection } from "@/data/store";
+import { categories, type Product, type ShopifyCollection } from "@/data/store";
 import {
   fetchAllShopifyProducts,
+  fetchFeaturedShopifyProducts,
+  fetchProductsByIds,
   fetchProductByHandle,
   fetchCollectionProducts,
   fetchCollections,
   searchShopifyProducts,
   fetchProductRecommendations,
+  fetchUrlRedirect,
+  fetchShopPolicies,
+  type ShopPolicies,
 } from "@/services/shopify-products";
 import { isShopifyConfigured } from "@/lib/shopify";
 
@@ -27,6 +32,10 @@ export interface CartItem {
 export interface CommerceAdapter {
   /** Every product. Rejects when the Storefront API fails so the UI can offer a retry. */
   listProducts(): Promise<Product[]>;
+  /** Bounded list of newest products (for homepage) without downloading the full catalogue. */
+  listFeaturedProducts(limit?: number): Promise<Product[]>;
+  /** Specific products by ID / GID (for wishlist, recently viewed). */
+  getProductsByIds(ids: string[]): Promise<Product[]>;
   /**
    * One product by handle. Resolves `null` only when the store has no such product;
    * rejects on network/API errors so the UI can tell "not found" from "couldn't load".
@@ -47,6 +56,10 @@ export interface CommerceAdapter {
   getProductRecommendations(shopifyId: string): Promise<Product[]>;
   /** Live collections (for imagery/titles). Resolves to [] when unavailable. */
   listCollections(): Promise<ShopifyCollection[]>;
+  /** Best-effort Shopify URL redirect lookup (for renamed products/collections). */
+  getUrlRedirect(path: string): Promise<string | null>;
+  /** Store policies published in Shopify Admin. Resolves null when unavailable. */
+  getPolicies(): Promise<ShopPolicies | null>;
 }
 
 // Aliases mapping old or plural handles to live Shopify collection handles
@@ -105,6 +118,16 @@ export const commerce: CommerceAdapter = {
     return remember(await fetchAllShopifyProducts());
   },
 
+  async listFeaturedProducts(limit = 8): Promise<Product[]> {
+    if (!isShopifyConfigured) return [];
+    return remember(await fetchFeaturedShopifyProducts(limit));
+  },
+
+  async getProductsByIds(ids: string[]): Promise<Product[]> {
+    if (!isShopifyConfigured || ids.length === 0) return [];
+    return remember(await fetchProductsByIds(ids));
+  },
+
   async getProduct(slug: string): Promise<Product | null> {
     if (!isShopifyConfigured) return null;
     const known = recall(slug);
@@ -125,60 +148,73 @@ export const commerce: CommerceAdapter = {
     handle: string,
   ): Promise<{ products: Product[]; title: string; description: string } | null> {
     const realHandle = ALIASES[handle] ?? handle;
-
-    if (isShopifyConfigured) {
-      // 1. Try to fetch directly from Shopify collection
-      try {
-        const col = await fetchCollectionProducts(realHandle);
-        if (col && col.products.length > 0) {
-          remember(col.products);
-          return col;
-        }
-      } catch (err) {
-        console.warn(`[commerce] Fetching collection '${realHandle}' failed:`, err);
-      }
-
-      // 2. Fetch all products and filter by collection membership, category, or title
-      try {
-        const all = remember(await fetchAllShopifyProducts());
-        const matched = all.filter((p) => {
-          if (realHandle === "new-arrivals") return true;
-
-          const colls = p.collections ?? [];
-          return (
-            colls.includes(realHandle) ||
-            colls.includes(handle) ||
-            p.category === realHandle ||
-            p.category === handle
-          );
-        });
-
-        const titleMap: Record<string, string> = {
-          necklaces: "Necklaces",
-          earrings: "Earrings",
-          bracelets: "Bracelets",
-          bangles: "Bangles",
-          ring: "Rings",
-          "new-arrivals": "New Arrivals",
-        };
-
-        return {
-          products: matched,
-          title:
-            titleMap[realHandle] ??
-            realHandle.replaceAll("-", " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-          description: "",
-        };
-      } catch (err) {
-        console.warn(`[commerce] Collection fallback filtering failed:`, err);
-      }
+    if (!isShopifyConfigured) {
+      return {
+        products: [],
+        title: handle,
+        description: "",
+      };
     }
 
-    return {
-      products: [],
-      title: handle,
-      description: "",
-    };
+    // 1. Try to fetch directly from Shopify collection. A real (even empty) collection
+    //    returns immediately; only null ("no such handle") or a collection API failure
+    //    considers the local fallback.
+    let collectionError: unknown = null;
+    try {
+      const col = await fetchCollectionProducts(realHandle);
+      if (col) {
+        remember(col.products);
+        return col;
+      }
+      // Shopify confirmed there is no collection with this handle. Only synthetic
+      // storefront handles (new-arrivals or configured category slugs) fall back.
+      const isKnownCategory =
+        realHandle === "new-arrivals" ||
+        categories.some((c) => c.slug === realHandle || c.slug === handle);
+      if (!isKnownCategory) {
+        return null;
+      }
+    } catch (err) {
+      collectionError = err;
+      console.warn(`[commerce] Fetching collection '${realHandle}' failed:`, err);
+    }
+
+    // 2. Fallback: fetch all products and filter by collection membership or category.
+    //    If this also fails, let the error propagate so the UI offers Retry.
+    try {
+      const all = remember(await fetchAllShopifyProducts());
+      const matched = all.filter((p) => {
+        if (realHandle === "new-arrivals") return true;
+
+        const colls = p.collections ?? [];
+        return (
+          colls.includes(realHandle) ||
+          colls.includes(handle) ||
+          p.category === realHandle ||
+          p.category === handle
+        );
+      });
+
+      const titleMap: Record<string, string> = {
+        necklaces: "Necklaces",
+        earrings: "Earrings",
+        bracelets: "Bracelets",
+        bangles: "Bangles",
+        ring: "Rings",
+        "new-arrivals": "New Arrivals",
+      };
+
+      return {
+        products: matched,
+        title:
+          titleMap[realHandle] ??
+          realHandle.replaceAll("-", " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+        description: "",
+      };
+    } catch (err) {
+      console.warn(`[commerce] Collection fallback filtering failed:`, err);
+      throw collectionError ?? err;
+    }
   },
 
   async searchProducts(query: string): Promise<Product[]> {
@@ -214,6 +250,21 @@ export const commerce: CommerceAdapter = {
     } catch (err) {
       console.warn("[commerce] Fetching collections failed:", err);
       return [];
+    }
+  },
+
+  async getUrlRedirect(path: string): Promise<string | null> {
+    if (!isShopifyConfigured) return null;
+    return fetchUrlRedirect(path);
+  },
+
+  async getPolicies(): Promise<ShopPolicies | null> {
+    if (!isShopifyConfigured) return null;
+    try {
+      return await fetchShopPolicies();
+    } catch (err) {
+      console.warn("[commerce] Fetching shop policies failed:", err);
+      return null;
     }
   },
 };

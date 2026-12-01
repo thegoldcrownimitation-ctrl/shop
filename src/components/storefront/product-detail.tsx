@@ -18,10 +18,13 @@ import { Button } from "@/components/ui/button";
 import { money } from "@/data/store";
 import { commerce } from "@/services/commerce";
 import { isShopifyConfigured } from "@/lib/shopify";
+import { sanitizeMerchantHtml } from "@/lib/sanitize-html";
+import { shopifyImageUrl, shopifySrcSet } from "@/lib/shopify-image";
 import { useCart } from "./cart-context";
 import { ProductCard } from "./product-card";
 import { useWishlist } from "@/hooks/use-wishlist";
 import { useRecentlyViewed } from "@/hooks/use-recently-viewed";
+import { trackProductView } from "@/services/shopify-analytics";
 import type { Product, ProductVariant } from "@/data/store";
 
 /** Show an "Only N left" cue when the selected variant's tracked stock is at or below this. */
@@ -91,164 +94,19 @@ function resolveOptionChoice(
   return { index: best ? variants.indexOf(best) : -1, available };
 }
 
-// ─── Product description (merchant HTML from Shopify) ──────────────────────────
-
-const DESCRIPTION_TAGS = new Set([
-  "p",
-  "br",
-  "hr",
-  "ul",
-  "ol",
-  "li",
-  "strong",
-  "b",
-  "em",
-  "i",
-  "u",
-  "s",
-  "small",
-  "sub",
-  "sup",
-  "span",
-  "div",
-  "blockquote",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "table",
-  "caption",
-  "thead",
-  "tbody",
-  "tfoot",
-  "tr",
-  "th",
-  "td",
-  "a",
-  "img",
-]);
-
-/** Removed together with their content. Any other unknown tag is unwrapped to its children. */
-const DESCRIPTION_DROPPED = new Set([
-  "script",
-  "style",
-  "template",
-  "noscript",
-  "iframe",
-  "frame",
-  "frameset",
-  "object",
-  "embed",
-  "applet",
-  "form",
-  "input",
-  "button",
-  "select",
-  "option",
-  "textarea",
-  "svg",
-  "math",
-  "link",
-  "meta",
-  "base",
-  "head",
-  "title",
-  "audio",
-  "video",
-  "picture",
-  "source",
-  "canvas",
-  "dialog",
-]);
-
-const SAFE_HREF = /^(?:https?:|mailto:|tel:|\/|#)/i;
-const SAFE_IMAGE_SRC = /^(?:https?:)?\/\//i;
-const NUMERIC = /^\d{1,4}$/;
-
-/**
- * Rebuilds the merchant's description HTML from an allowlist: formatting, lists, headings,
- * tables, http(s)/mail/tel links and http(s) images survive; scripts, styles, event
- * handlers, inline styles, classes and other attributes do not. Returns "" when nothing
- * usable is left, or outside a browser (the page only renders products client-side).
- */
-function sanitizeDescriptionHtml(html: string): string {
-  if (!html.trim() || typeof DOMParser === "undefined") return "";
-  // A DOMParser document is inert: nothing in it runs or loads while it is cleaned.
-  const doc = new DOMParser().parseFromString(html, "text/html");
-
-  const cleanElement = (source: Element, tag: string): Element | "unwrap" | "drop" => {
-    if (tag === "a") {
-      const href = source.getAttribute("href")?.trim() ?? "";
-      if (!SAFE_HREF.test(href)) return "unwrap";
-      const link = doc.createElement("a");
-      link.setAttribute("href", href);
-      if (/^(?:https?:)?\/\//i.test(href)) {
-        link.setAttribute("target", "_blank");
-        link.setAttribute("rel", "noopener noreferrer");
-      }
-      return link;
-    }
-    if (tag === "img") {
-      const src = source.getAttribute("src")?.trim() ?? "";
-      if (!SAFE_IMAGE_SRC.test(src)) return "drop";
-      const img = doc.createElement("img");
-      img.setAttribute("src", src);
-      img.setAttribute("alt", source.getAttribute("alt") ?? "");
-      for (const attr of ["width", "height"]) {
-        const v = source.getAttribute(attr);
-        if (v && NUMERIC.test(v)) img.setAttribute(attr, v);
-      }
-      img.setAttribute("loading", "lazy");
-      img.setAttribute("decoding", "async");
-      return img;
-    }
-    // The page title is the only h1; merchant h1s become section headings.
-    const el = doc.createElement(tag === "h1" ? "h2" : tag);
-    if (tag === "td" || tag === "th") {
-      for (const attr of ["colspan", "rowspan"]) {
-        const v = source.getAttribute(attr);
-        if (v && NUMERIC.test(v)) el.setAttribute(attr, v);
-      }
-    }
-    return el;
-  };
-
-  const copyChildren = (from: Node, to: Node) => {
-    from.childNodes.forEach((node) => {
-      if (node.nodeType === 3) {
-        to.appendChild(doc.createTextNode(node.textContent ?? ""));
-        return;
-      }
-      if (node.nodeType !== 1) return; // comments, processing instructions
-      const source = node as Element;
-      const tag = source.tagName.toLowerCase();
-      if (DESCRIPTION_DROPPED.has(tag)) return;
-      const clean = DESCRIPTION_TAGS.has(tag) ? cleanElement(source, tag) : "unwrap";
-      if (clean === "drop") return;
-      if (clean === "unwrap") {
-        copyChildren(source, to);
-        return;
-      }
-      copyChildren(source, clean);
-      to.appendChild(clean);
-    });
-  };
-
-  const root = doc.createElement("div");
-  copyChildren(doc.body, root);
-  const hasContent = (root.textContent ?? "").trim() !== "" || root.querySelector("img") !== null;
-  return hasContent ? root.innerHTML : "";
-}
-
 // ─── Component ─────────────────────────────────────────────────────────────────
 
-export function ProductDetail({ slug }: { slug: string }) {
-  // undefined = loading. A product this session already loaded (catalogue, search,
-  // recommendations) renders at once instead of behind a spinner.
-  const [product, setProduct] = useState<Product | null | undefined>(
-    () => commerce.peekProduct(slug) ?? undefined,
+export function ProductDetail({
+  slug,
+  initialProduct,
+}: {
+  slug: string;
+  initialProduct?: Product | null;
+}) {
+  // undefined = loading. An SSR loader result or a product this session already loaded
+  // renders at once instead of behind a spinner.
+  const [product, setProduct] = useState<Product | null | undefined>(() =>
+    initialProduct !== undefined ? initialProduct : (commerce.peekProduct(slug) ?? undefined),
   );
   const [loadError, setLoadError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -300,38 +158,54 @@ export function ProductDetail({ slug }: { slug: string }) {
     return () => document.body.classList.remove("has-pdp-bar");
   }, []);
 
-  // Load product. `attempt` re-runs this after a failed request ("Try again").
+  // Load product when not already supplied by SSR/loader, or on retry (`attempt`).
   useEffect(() => {
     let cancelled = false;
 
+    const onProductReady = (p: Product | null) => {
+      if (cancelled) return;
+      setLoadError(false);
+      if (p !== shownProduct.current) {
+        shownProduct.current = p;
+        setProduct(p);
+        setAdded(false);
+        setQuantity(1);
+        if (p) {
+          const idx = initialVariantIndex(p);
+          setSelectedVariantIdx(idx);
+          setImageIdx(variantImageIndex(p, idx));
+        }
+      }
+      if (!p) return;
+      track(p);
+      trackProductView({
+        ...(p.shopifyId ? { shopifyId: p.shopifyId } : {}),
+        id: p.id,
+        name: p.name,
+        price: p.price,
+        currencyCode: p.detail?.currencyCode ?? "INR",
+      });
+      // Recommendations are a nice-to-have: failures stay silent.
+      if (p.shopifyId) {
+        commerce
+          .getProductRecommendations(p.shopifyId)
+          .then((recs) => {
+            if (!cancelled) setRecommendations(recs);
+          })
+          .catch(() => {});
+      }
+    };
+
+    if (initialProduct !== undefined && attempt === 0) {
+      onProductReady(initialProduct);
+      return () => {
+        cancelled = true;
+      };
+    }
+
     commerce
       .getProduct(slug)
-      .then((p) => {
-        if (cancelled) return;
-        setLoadError(false);
-        if (p !== shownProduct.current) {
-          shownProduct.current = p;
-          setProduct(p);
-          setAdded(false);
-          setQuantity(1);
-          if (p) {
-            const idx = initialVariantIndex(p);
-            setSelectedVariantIdx(idx);
-            setImageIdx(variantImageIndex(p, idx));
-          }
-        }
-        if (!p) return;
-        track(p);
-        // Recommendations are a nice-to-have: failures stay silent.
-        if (p.shopifyId) {
-          commerce
-            .getProductRecommendations(p.shopifyId)
-            .then((recs) => {
-              if (!cancelled) setRecommendations(recs);
-            })
-            .catch(() => {});
-        }
-      })
+      .then(onProductReady)
       .catch((err) => {
         if (cancelled) return;
         console.error(`[pdp] Failed to load product '${slug}':`, err);
@@ -342,22 +216,29 @@ export function ProductDetail({ slug }: { slug: string }) {
     return () => {
       cancelled = true;
     };
-  }, [slug, attempt, track]);
+  }, [slug, attempt, track, initialProduct]);
 
-  // Load recently viewed products (excluding the current one)
+  // Load recently viewed products by ID (no full-catalogue download).
   useEffect(() => {
-    if (recentIds.length === 0) return;
+    const idsToLoad = recentIds.filter((id) => product?.id !== id).slice(0, 4);
+    if (idsToLoad.length === 0) {
+      setRecentProducts([]);
+      return;
+    }
+    let cancelled = false;
     commerce
-      .listProducts()
-      .then((all) => {
-        const viewed = recentIds
-          .filter((id) => product?.id !== id)
-          .map((id) => all.find((p) => p.id === id))
-          .filter((p): p is Product => !!p)
-          .slice(0, 4);
-        setRecentProducts(viewed);
+      .getProductsByIds(idsToLoad)
+      .then((found) => {
+        if (cancelled) return;
+        const byId = new Map(found.map((p) => [p.id, p]));
+        setRecentProducts(
+          idsToLoad.map((id) => byId.get(id)).filter((p): p is Product => !!p),
+        );
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [recentIds, product]);
 
   // Zoom dialog: Escape closes, focus moves to the close button and is kept there (it is
@@ -396,7 +277,7 @@ export function ProductDetail({ slug }: { slug: string }) {
   };
 
   const descriptionHtml = useMemo(
-    () => sanitizeDescriptionHtml(product?.detail?.descriptionHtml ?? ""),
+    () => sanitizeMerchantHtml(product?.detail?.descriptionHtml ?? ""),
     [product],
   );
 
@@ -531,13 +412,19 @@ export function ProductDetail({ slug }: { slug: string }) {
 
   return (
     <div className="page-width">
-      <div className="breadcrumb">
-        <Link to="/">Home</Link>
-        <span>/</span>
-        <Link to="/shop">Shop</Link>
-        <span>/</span>
-        <span>{product.name}</span>
-      </div>
+      <nav className="breadcrumb" aria-label="Breadcrumb">
+        <ol>
+          <li>
+            <Link to="/">Home</Link>
+          </li>
+          <li aria-hidden="true">/</li>
+          <li>
+            <Link to="/shop">Shop</Link>
+          </li>
+          <li aria-hidden="true">/</li>
+          <li aria-current="page">{product.name}</li>
+        </ol>
+      </nav>
       <div className="product-detail">
         {/* ── Gallery ──────────────────────────────────────────────────── */}
         <div>
@@ -563,19 +450,24 @@ export function ProductDetail({ slug }: { slug: string }) {
             }}
           >
             <img
-              src={currentImage}
+              src={shopifyImageUrl(currentImage, 1024)}
+              srcSet={shopifySrcSet(currentImage, [640, 1024, 1440])}
+              sizes="(max-width: 767px) 94vw, 48vw"
               alt={product.name}
               width={1024}
               height={1280}
               key={currentImage}
             />
-            {/* Opens the zoom via the gallery's click handler. */}
             <button
               type="button"
               className="zoom-hint"
               aria-label="Zoom image"
               aria-haspopup="dialog"
               ref={zoomHintRef}
+              onClick={(e) => {
+                e.stopPropagation();
+                openZoom();
+              }}
             >
               <ZoomIn size={18} />
             </button>
@@ -620,7 +512,14 @@ export function ProductDetail({ slug }: { slug: string }) {
                   className={i === imageIdx ? "thumb-active" : ""}
                   onClick={() => setImageIdx(i)}
                 >
-                  <img src={img} alt={`${product.name} view ${i + 1}`} width={65} height={80} />
+                  <img
+                    src={shopifyImageUrl(img, 160)}
+                    srcSet={shopifySrcSet(img, [130, 260])}
+                    sizes="65px"
+                    alt={`${product.name} view ${i + 1}`}
+                    width={65}
+                    height={80}
+                  />
                 </button>
               ))}
             </div>
@@ -868,7 +767,12 @@ export function ProductDetail({ slug }: { slug: string }) {
           aria-modal="true"
           aria-label="Zoomed product image"
         >
-          <img src={currentImage} alt={product.name} />
+          <img
+            src={shopifyImageUrl(currentImage, 1600)}
+            srcSet={shopifySrcSet(currentImage, [960, 1440, 1800])}
+            sizes="95vw"
+            alt={product.name}
+          />
           <button
             type="button"
             className="zoom-close"

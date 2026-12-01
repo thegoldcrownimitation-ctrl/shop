@@ -2,13 +2,15 @@ import { Link } from "@tanstack/react-router";
 import { ArrowUpRight, Heart } from "lucide-react";
 import { type Product, money } from "@/data/store";
 import { useWishlist } from "@/hooks/use-wishlist";
+import { shopifyImageUrl, shopifySrcSet } from "@/lib/shopify-image";
 
 export function ProductCard({ product }: { product: Product }) {
   const { toggle, isWishlisted } = useWishlist();
   const wished = isWishlisted(product.id);
   const currencyCode = product.detail?.currencyCode ?? "INR";
-  const compareAtPrice = product.detail?.compareAtPrice;
-  const isOnSale = compareAtPrice && compareAtPrice > product.price;
+  const compareAtPrice = product.detail?.compareAtPrice ?? product.compareAtPrice ?? null;
+  // Strict boolean check prevents React from rendering a literal "0" when compareAtPrice is 0.
+  const isOnSale = compareAtPrice !== null && compareAtPrice > product.price;
   const isAvailable = product.availableForSale !== false;
   // product.price is the cheapest variant; say so when other variants cost more.
   const hasPriceRange = (product.detail?.maxPrice ?? 0) > product.price;
@@ -26,7 +28,9 @@ export function ProductCard({ product }: { product: Product }) {
         className="product-photo block relative overflow-hidden rounded-md bg-secondary/30"
       >
         <img
-          src={product.image}
+          src={shopifyImageUrl(product.image, 640)}
+          srcSet={shopifySrcSet(product.image, [360, 640, 960])}
+          sizes="(max-width: 639px) 46vw, (max-width: 1023px) 30vw, 23vw"
           alt={product.name}
           width={1024}
           height={1280}
@@ -54,7 +58,7 @@ export function ProductCard({ product }: { product: Product }) {
             {hasPriceRange && <span className="text-xs font-normal">From </span>}
             {money(product.price, currencyCode)}
           </span>
-          {isOnSale && compareAtPrice && (
+          {isOnSale && compareAtPrice !== null && (
             <span className="product-compare-price text-xs line-through text-muted-foreground">
               {money(compareAtPrice, currencyCode)}
             </span>

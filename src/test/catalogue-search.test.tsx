@@ -144,17 +144,32 @@ describe("validateCatalogueSearch", () => {
     expect(
       validateCatalogueSearch({
         q: "  kundan  ",
+        category: "Necklaces",
         sort: "price-low",
         page: "3",
         price: "under-500",
         inStock: "true",
       }),
-    ).toEqual({ q: "kundan", sort: "price-low", page: 3, price: "under-500", inStock: true });
+    ).toEqual({
+      q: "kundan",
+      category: "necklaces",
+      sort: "price-low",
+      page: 3,
+      price: "under-500",
+      inStock: true,
+    });
   });
 
   it("drops malformed values instead of throwing", () => {
     expect(
-      validateCatalogueSearch({ q: "   ", sort: "cheapest", page: -2, price: "free", inStock: 1 }),
+      validateCatalogueSearch({
+        q: "   ",
+        category: "unknown",
+        sort: "cheapest",
+        page: -2,
+        price: "free",
+        inStock: 1,
+      }),
     ).toEqual({});
     expect(validateCatalogueSearch({ page: 1.5 })).toEqual({});
   });
@@ -298,6 +313,26 @@ describe("Shop: URL-driven sort, filters and Load More depth", () => {
 
     fireEvent.click(screen.getAllByRole("button", { name: "Reset filters" })[0]!);
     expect(productNames()).toHaveLength(3);
+  });
+
+  it("filters by category pill on /shop and keeps the selection in the URL", async () => {
+    listProducts.mockResolvedValue([
+      product({ name: "Kundan Necklace", category: "necklaces", collections: ["necklaces"] }),
+      product({ name: "Pearl Jhumkas", category: "earrings", collections: ["earrings"] }),
+    ]);
+    const onUrlChange = vi.fn();
+    renderWithClient(<CatalogueRoute onUrlChange={onUrlChange} />);
+
+    await screen.findByText("Kundan Necklace");
+    const categoryBar = screen.getByRole("group", { name: "Filter by category" });
+    fireEvent.click(within(categoryBar).getByRole("button", { name: "Earrings" }));
+
+    expect(onUrlChange).toHaveBeenLastCalledWith({ category: "earrings" });
+    expect(productNames()).toEqual(["Pearl Jhumkas"]);
+    expect(within(categoryBar).getByRole("button", { name: "Earrings" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
   });
 
   it("shows an error with retry (not an empty catalogue) when products fail to load", async () => {

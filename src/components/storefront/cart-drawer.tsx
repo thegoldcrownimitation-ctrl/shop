@@ -18,6 +18,7 @@ import {
 import { useCart, type CartLineItem } from "./cart-context";
 import { Button } from "@/components/ui/button";
 import { money, shipping } from "@/data/store";
+import { shopifyImageUrl } from "@/lib/shopify-image";
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -286,7 +287,7 @@ export function CartDrawer() {
                 >
                   {line.image ? (
                     <img
-                      src={line.image}
+                      src={shopifyImageUrl(line.image, 160)}
                       alt=""
                       width={80}
                       height={100}

@@ -149,8 +149,13 @@ const PRODUCT_CORE_FIELDS = /* GraphQL */ `
 
 const PRODUCTS_QUERY = /* GraphQL */ `
   ${PRODUCT_CORE_FIELDS}
-  query GetAllProducts($cursor: String) {
-    products(first: 250, after: $cursor, sortKey: CREATED_AT, reverse: true) {
+  query GetAllProducts(
+    $first: Int = 250
+    $cursor: String
+    $country: CountryCode = IN
+    $language: LanguageCode = EN
+  ) @inContext(country: $country, language: $language) {
+    products(first: $first, after: $cursor, sortKey: CREATED_AT, reverse: true) {
       pageInfo {
         hasNextPage
         endCursor
@@ -162,10 +167,29 @@ const PRODUCTS_QUERY = /* GraphQL */ `
   }
 `;
 
+const PRODUCTS_BY_IDS_QUERY = /* GraphQL */ `
+  ${PRODUCT_CORE_FIELDS}
+  query GetProductsByIds(
+    $ids: [ID!]!
+    $country: CountryCode = IN
+    $language: LanguageCode = EN
+  ) @inContext(country: $country, language: $language) {
+    nodes(ids: $ids) {
+      ... on Product {
+        ...ProductCoreFields
+      }
+    }
+  }
+`;
+
 const PRODUCT_BY_HANDLE_QUERY = /* GraphQL */ `
   ${PRODUCT_BASE_FIELDS}
   ${VARIANT_FIELDS}
-  query GetProductByHandle($handle: String!) {
+  query GetProductByHandle(
+    $handle: String!
+    $country: CountryCode = IN
+    $language: LanguageCode = EN
+  ) @inContext(country: $country, language: $language) {
     product(handle: $handle) {
       ...ProductBaseFields
       variants(first: ${DETAIL_VARIANTS_PAGE}) {
@@ -183,7 +207,12 @@ const PRODUCT_BY_HANDLE_QUERY = /* GraphQL */ `
 
 const PRODUCT_VARIANTS_QUERY = /* GraphQL */ `
   ${VARIANT_FIELDS}
-  query GetProductVariants($handle: String!, $cursor: String) {
+  query GetProductVariants(
+    $handle: String!
+    $cursor: String
+    $country: CountryCode = IN
+    $language: LanguageCode = EN
+  ) @inContext(country: $country, language: $language) {
     product(handle: $handle) {
       variants(first: ${DETAIL_VARIANTS_PAGE}, after: $cursor) {
         pageInfo {
@@ -200,7 +229,12 @@ const PRODUCT_VARIANTS_QUERY = /* GraphQL */ `
 
 const COLLECTION_QUERY = /* GraphQL */ `
   ${PRODUCT_CORE_FIELDS}
-  query GetCollection($handle: String!, $cursor: String) {
+  query GetCollection(
+    $handle: String!
+    $cursor: String
+    $country: CountryCode = IN
+    $language: LanguageCode = EN
+  ) @inContext(country: $country, language: $language) {
     collection(handle: $handle) {
       id
       title
@@ -210,7 +244,7 @@ const COLLECTION_QUERY = /* GraphQL */ `
         url
         altText
       }
-      products(first: 250, after: $cursor, sortKey: CREATED, reverse: true) {
+      products(first: 250, after: $cursor, sortKey: COLLECTION_DEFAULT) {
         pageInfo {
           hasNextPage
           endCursor
@@ -224,8 +258,9 @@ const COLLECTION_QUERY = /* GraphQL */ `
 `;
 
 const COLLECTIONS_QUERY = /* GraphQL */ `
-  query GetCollections {
-    collections(first: 20, sortKey: TITLE) {
+  query GetCollections($country: CountryCode = IN, $language: LanguageCode = EN)
+  @inContext(country: $country, language: $language) {
+    collections(first: 50, sortKey: TITLE) {
       nodes {
         id
         title
@@ -242,7 +277,11 @@ const COLLECTIONS_QUERY = /* GraphQL */ `
 
 const PREDICTIVE_SEARCH_QUERY = /* GraphQL */ `
   ${PRODUCT_CORE_FIELDS}
-  query PredictiveSearch($query: String!) {
+  query PredictiveSearch(
+    $query: String!
+    $country: CountryCode = IN
+    $language: LanguageCode = EN
+  ) @inContext(country: $country, language: $language) {
     predictiveSearch(query: $query, types: [PRODUCT]) {
       products {
         ...ProductCoreFields
@@ -253,9 +292,52 @@ const PREDICTIVE_SEARCH_QUERY = /* GraphQL */ `
 
 const PRODUCT_RECOMMENDATIONS_QUERY = /* GraphQL */ `
   ${PRODUCT_CORE_FIELDS}
-  query ProductRecommendations($productId: ID!) {
+  query ProductRecommendations(
+    $productId: ID!
+    $country: CountryCode = IN
+    $language: LanguageCode = EN
+  ) @inContext(country: $country, language: $language) {
     productRecommendations(productId: $productId) {
       ...ProductCoreFields
+    }
+  }
+`;
+
+const URL_REDIRECT_QUERY = /* GraphQL */ `
+  query GetUrlRedirect($query: String!) {
+    urlRedirects(first: 1, query: $query) {
+      nodes {
+        path
+        target
+      }
+    }
+  }
+`;
+
+const SHOP_POLICIES_QUERY = /* GraphQL */ `
+  query GetShopPolicies($country: CountryCode = IN, $language: LanguageCode = EN)
+  @inContext(country: $country, language: $language) {
+    shop {
+      privacyPolicy {
+        title
+        body
+        url
+      }
+      refundPolicy {
+        title
+        body
+        url
+      }
+      shippingPolicy {
+        title
+        body
+        url
+      }
+      termsOfService {
+        title
+        body
+        url
+      }
     }
   }
 `;
@@ -365,6 +447,33 @@ interface PredictiveSearchResponse {
 interface ProductRecommendationsResponse {
   /** Shopify returns null when it has no recommendations for the product. */
   productRecommendations: ShopifyProductNode[] | null;
+}
+
+interface ProductsByIdsResponse {
+  nodes: (ShopifyProductNode | null)[];
+}
+
+interface UrlRedirectResponse {
+  urlRedirects?: {
+    nodes: { path: string; target: string }[];
+  };
+}
+
+export interface ShopPolicy {
+  title: string;
+  body: string;
+  url: string;
+}
+
+export interface ShopPolicies {
+  privacyPolicy: ShopPolicy | null;
+  refundPolicy: ShopPolicy | null;
+  shippingPolicy: ShopPolicy | null;
+  termsOfService: ShopPolicy | null;
+}
+
+interface ShopPoliciesResponse {
+  shop: ShopPolicies;
 }
 
 // ─── Mapper ────────────────────────────────────────────────────────────────────
@@ -495,6 +604,7 @@ export function mapShopifyProduct(node: ShopifyProductNode): Product {
     currencyCode: node.priceRange.minVariantPrice.currencyCode,
     compareAtPrice,
     maxPrice: toAmount(node.priceRange.maxVariantPrice),
+    seo: node.seo,
   };
 
   return {
@@ -522,6 +632,43 @@ export function mapShopifyProduct(node: ShopifyProductNode): Product {
  */
 export function fetchAllShopifyProducts(): Promise<Product[]> {
   return memo("all-products", loadAllShopifyProducts);
+}
+
+/**
+ * Fetches a bounded slice of newest products (for homepage spotlight / new arrivals)
+ * without downloading the entire store catalogue.
+ */
+export function fetchFeaturedShopifyProducts(limit = 8): Promise<Product[]> {
+  const first = Math.max(1, Math.min(50, limit));
+  return memo(`featured:${first}`, async () => {
+    const res = await shopifyFetch<ProductsQueryResponse>(
+      PRODUCTS_QUERY,
+      { first, cursor: null },
+      READ,
+    );
+    return (res.products?.nodes ?? []).map(mapShopifyProduct);
+  });
+}
+
+/**
+ * Fetches specific products by Shopify GID (or numeric ID) via `nodes(ids:)`.
+ */
+export async function fetchProductsByIds(ids: string[]): Promise<Product[]> {
+  const normalized = [...new Set(ids.filter(Boolean))].map((id) =>
+    id.startsWith("gid://") ? id : `gid://shopify/Product/${id}`,
+  );
+  if (normalized.length === 0) return [];
+  const key = `nodes:${normalized.join(",")}`;
+  return memo(key, async () => {
+    const res = await shopifyFetch<ProductsByIdsResponse>(
+      PRODUCTS_BY_IDS_QUERY,
+      { ids: normalized },
+      READ,
+    );
+    return (res.nodes ?? [])
+      .filter((n): n is ShopifyProductNode => Boolean(n && n.id && n.handle))
+      .map(mapShopifyProduct);
+  });
 }
 
 async function loadAllShopifyProducts(): Promise<Product[]> {
@@ -666,4 +813,33 @@ export async function fetchProductRecommendations(productId: string): Promise<Pr
     READ,
   );
   return (response.productRecommendations ?? []).map(mapShopifyProduct);
+}
+
+/**
+ * Resolves a Shopify URL redirect (e.g. for renamed products or collections).
+ * Best-effort: returns null when none exists or on error.
+ */
+export async function fetchUrlRedirect(path: string): Promise<string | null> {
+  const clean = path.startsWith("/") ? path : `/${path}`;
+  try {
+    const response = await shopifyFetch<UrlRedirectResponse>(
+      URL_REDIRECT_QUERY,
+      { query: `path:${clean}` },
+      READ,
+    );
+    const hit = response.urlRedirects?.nodes?.find((r) => r.path === clean) ?? response.urlRedirects?.nodes?.[0];
+    return hit?.target ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Fetches the store's published policies (shipping, returns/refund, privacy, terms) from Shopify.
+ */
+export function fetchShopPolicies(): Promise<ShopPolicies> {
+  return memo("shop-policies", async () => {
+    const response = await shopifyFetch<ShopPoliciesResponse>(SHOP_POLICIES_QUERY, undefined, READ);
+    return response.shop;
+  });
 }

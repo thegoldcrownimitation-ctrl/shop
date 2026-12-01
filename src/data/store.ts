@@ -53,6 +53,7 @@ export interface ShopifyProductDetail {
   currencyCode: string;
   compareAtPrice: number | null;
   maxPrice: number;
+  seo?: { title: string | null; description: string | null };
 }
 
 export interface ShopifyCollection {

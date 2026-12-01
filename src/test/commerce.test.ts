@@ -11,11 +11,15 @@ vi.mock("@/lib/shopify", () => ({
 
 const shopify = vi.hoisted(() => ({
   fetchAllShopifyProducts: vi.fn(),
+  fetchFeaturedShopifyProducts: vi.fn(),
+  fetchProductsByIds: vi.fn(),
   fetchProductByHandle: vi.fn(),
   fetchCollectionProducts: vi.fn(),
   fetchCollections: vi.fn(),
   searchShopifyProducts: vi.fn(),
   fetchProductRecommendations: vi.fn(),
+  fetchUrlRedirect: vi.fn(),
+  fetchShopPolicies: vi.fn(),
 }));
 vi.mock("@/services/shopify-products", () => shopify);
 
@@ -217,6 +221,25 @@ describe("commerce.getCollectionProducts", () => {
     const result = await commerce.getCollectionProducts("rings");
     expect(result?.title).toBe("Rings");
     expect(result?.products.map((p) => p.slug)).toEqual(["ring-1", "ring-2"]);
+  });
+
+  it("returns an empty live collection directly without downloading the full catalogue", async () => {
+    const emptyCol = { products: [], title: "Bangles", description: "Coming soon" };
+    shopify.fetchCollectionProducts.mockResolvedValue(emptyCol);
+    await expect(commerce.getCollectionProducts("bangles")).resolves.toBe(emptyCol);
+    expect(shopify.fetchAllShopifyProducts).not.toHaveBeenCalled();
+  });
+
+  it("returns null for an unknown collection handle", async () => {
+    shopify.fetchCollectionProducts.mockResolvedValue(null);
+    await expect(commerce.getCollectionProducts("no-such-collection")).resolves.toBeNull();
+    expect(shopify.fetchAllShopifyProducts).not.toHaveBeenCalled();
+  });
+
+  it("propagates errors when both collection lookup and fallback fail", async () => {
+    shopify.fetchCollectionProducts.mockRejectedValue(apiDown());
+    shopify.fetchAllShopifyProducts.mockRejectedValue(apiDown());
+    await expect(commerce.getCollectionProducts("necklaces")).rejects.toThrow("503");
   });
 });
 

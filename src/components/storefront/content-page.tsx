@@ -1,13 +1,17 @@
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { Instagram, ArrowUpRight, MapPin, MessageCircle } from "lucide-react";
 import { brand } from "@/data/store";
+import { isShopifyConfigured } from "@/lib/shopify";
+import { sanitizeMerchantHtml } from "@/lib/sanitize-html";
+import { commerce } from "@/services/commerce";
+import type { ShopPolicies } from "@/services/shopify-products";
 
 // Derived from brand.instagram so the handle is edited in one place (src/data/store.ts).
 const instagramUser = brand.instagram.replace(/\/+$/, "").split("/").pop() ?? "";
 const instagramHandle = `@${instagramUser}`;
 // ig.me opens a direct-message thread with the account in the Instagram app/web.
 const instagramDm = `https://ig.me/m/${instagramUser}`;
-import { isShopifyConfigured } from "@/lib/shopify";
 
 export type ContentKind =
   "about" | "contact" | "faq" | "shipping" | "returns" | "privacy" | "terms";
@@ -162,7 +166,45 @@ export function ContentPage({ kind }: { kind: ContentKind }) {
   );
 }
 
+const POLICY_KEY_MAP = {
+  shipping: "shippingPolicy",
+  returns: "refundPolicy",
+  privacy: "privacyPolicy",
+  terms: "termsOfService",
+} as const;
+
 function Policy({ kind }: { kind: "shipping" | "returns" | "privacy" | "terms" }) {
+  const [shopifyPolicies, setShopifyPolicies] = useState<ShopPolicies | null>(null);
+
+  useEffect(() => {
+    if (!isShopifyConfigured || typeof commerce.getPolicies !== "function") return;
+    let cancelled = false;
+    commerce
+      .getPolicies()
+      .then((policies) => {
+        if (!cancelled && policies) setShopifyPolicies(policies);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const livePolicy = shopifyPolicies?.[POLICY_KEY_MAP[kind]];
+  const sanitizedLiveHtml = useMemo(
+    () => (livePolicy?.body ? sanitizeMerchantHtml(livePolicy.body) : ""),
+    [livePolicy],
+  );
+
+  if (sanitizedLiveHtml) {
+    return (
+      <div
+        className="policy-body product-description"
+        dangerouslySetInnerHTML={{ __html: sanitizedLiveHtml }}
+      />
+    );
+  }
+
   return (
     <>
       {!isShopifyConfigured && (

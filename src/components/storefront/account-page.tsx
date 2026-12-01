@@ -1,12 +1,13 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useId } from "react";
 import { Link } from "@tanstack/react-router";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
+import { toast } from "sonner";
 import {
   User,
   Package,
   MapPin,
   LogOut,
   Mail,
-  ExternalLink,
   Loader2,
   CheckCircle,
   AlertCircle,
@@ -14,7 +15,6 @@ import {
   Trash2,
   Edit2,
   Lock,
-  ArrowRight,
   Truck,
   Sparkles,
   ShieldCheck,
@@ -27,20 +27,24 @@ import { useCustomer } from "./customer-context";
 import { Button } from "@/components/ui/button";
 import { money } from "@/data/store";
 import {
-  getShopifyNativeAccountUrl,
   type CustomerAddress,
   type CustomerOrder,
   type CustomerOrderLineItem,
 } from "@/services/shopify-customer";
 
-export function AccountPage() {
+export type AccountTab = "overview" | "orders" | "addresses" | "profile";
+
+interface AccountPageProps {
+  tab?: AccountTab | undefined;
+  onTabChange?: (tab: AccountTab) => void;
+}
+
+export function AccountPage({ tab: controlledTab, onTabChange }: AccountPageProps = {}) {
   const {
     customer,
+    authMethod,
     loading,
     error,
-    isCustomerAccountApiConfigured,
-    loginWithShopify,
-    registerWithShopify,
     updateProfile,
     login,
     register,
@@ -52,19 +56,23 @@ export function AccountPage() {
     setDefaultAddress,
   } = useCustomer();
 
-  const [activeTab, setActiveTab] = useState<"overview" | "orders" | "addresses" | "profile">(
-    "overview",
-  );
+  const [localTab, setLocalTab] = useState<AccountTab>("overview");
+  const activeTab = controlledTab ?? localTab;
+  const setActiveTab = (next: AccountTab) => {
+    setLocalTab(next);
+    onTabChange?.(next);
+  };
 
   useEffect(() => {
+    if (controlledTab !== undefined) return;
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search);
       const tabParam = params.get("tab");
       if (tabParam === "orders" || tabParam === "addresses" || tabParam === "profile") {
-        setActiveTab(tabParam);
+        setLocalTab(tabParam);
       }
     }
-  }, []);
+  }, [controlledTab]);
 
   const [authMode, setAuthMode] = useState<"login" | "register" | "recover">("login");
 
@@ -96,6 +104,12 @@ export function AccountPage() {
   const [addrPhone, setAddrPhone] = useState("");
   const [addrIsDefault, setAddrIsDefault] = useState(false);
   const [addrSaving, setAddrSaving] = useState(false);
+  const [addrError, setAddrError] = useState<string | null>(null);
+
+  // Delete address confirmation dialog state
+  const [deletingAddress, setDeletingAddress] = useState<CustomerAddress | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Profile edit modal state
   const [showProfileModal, setShowProfileModal] = useState(false);
@@ -103,11 +117,12 @@ export function AccountPage() {
   const [editLastName, setEditLastName] = useState("");
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileSuccess, setProfileSuccess] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
+  const dialogIds = useId();
 
   // Demo preview toggle for demonstration/testing
   const [demoPreview, setDemoPreview] = useState(false);
-
-  const nativeAccountUrl = getShopifyNativeAccountUrl();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -168,6 +183,7 @@ export function AccountPage() {
     setAddrZip("");
     setAddrPhone(customer?.phone || "");
     setAddrIsDefault(false);
+    setAddrError(null);
     setShowAddressModal(true);
   };
 
@@ -184,12 +200,14 @@ export function AccountPage() {
     setAddrZip(addr.zip || "");
     setAddrPhone(addr.phone || "");
     setAddrIsDefault(!!addr.isDefault);
+    setAddrError(null);
     setShowAddressModal(true);
   };
 
   const handleSaveAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     setAddrSaving(true);
+    setAddrError(null);
     try {
       const addressData: Omit<CustomerAddress, "id" | "isDefault"> = {
         firstName: addrFirst.trim(),
@@ -211,9 +229,33 @@ export function AccountPage() {
       }
       setShowAddressModal(false);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to save address.");
+      setAddrError(err instanceof Error ? err.message : "Failed to save address.");
     } finally {
       setAddrSaving(false);
+    }
+  };
+
+  const handleConfirmDeleteAddress = async () => {
+    if (!deletingAddress) return;
+    setDeletingBusy(true);
+    setDeleteError(null);
+    try {
+      await deleteAddress(deletingAddress.id);
+      setDeletingAddress(null);
+      toast.success("Address deleted.");
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Failed to delete address.");
+    } finally {
+      setDeletingBusy(false);
+    }
+  };
+
+  const handleSetDefaultAddress = async (id: string) => {
+    try {
+      await setDefaultAddress(id);
+      toast.success("Default shipping address updated.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not update default address.");
     }
   };
 
@@ -221,12 +263,14 @@ export function AccountPage() {
     setEditFirstName(customer?.firstName || "");
     setEditLastName(customer?.lastName || "");
     setProfileSuccess(false);
+    setProfileError(null);
     setShowProfileModal(true);
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     setProfileSaving(true);
+    setProfileError(null);
     try {
       await updateProfile({
         firstName: editFirstName,
@@ -235,7 +279,7 @@ export function AccountPage() {
       setProfileSuccess(true);
       setTimeout(() => setShowProfileModal(false), 800);
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Failed to update profile.");
+      setProfileError(err instanceof Error ? err.message : "Failed to update profile.");
     } finally {
       setProfileSaving(false);
     }
@@ -321,15 +365,41 @@ export function AccountPage() {
         }
       : null);
 
+  // ─── Loading Session View (prevents flashing sign-in form while restoring) ───
+  if (loading && !displayCustomer) {
+    return (
+      <div className="page-width account-page">
+        <nav className="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li>
+              <Link to="/">Home</Link>
+            </li>
+            <li aria-hidden="true">/</li>
+            <li aria-current="page">Customer Account</li>
+          </ol>
+        </nav>
+        <div className="empty-state" role="status" aria-busy="true">
+          <Loader2 size={36} className="animate-spin text-primary" aria-hidden="true" />
+          <h1>My Account</h1>
+          <p>Loading your account…</p>
+        </div>
+      </div>
+    );
+  }
+
   // ─── Unauthenticated View ──────────────────────────────────────────────────
   if (!displayCustomer) {
     return (
       <div className="page-width account-page">
-        <div className="breadcrumb">
-          <Link to="/">Home</Link>
-          <span>/</span>
-          <span>Customer Account</span>
-        </div>
+        <nav className="breadcrumb" aria-label="Breadcrumb">
+          <ol>
+            <li>
+              <Link to="/">Home</Link>
+            </li>
+            <li aria-hidden="true">/</li>
+            <li aria-current="page">Customer Account</li>
+          </ol>
+        </nav>
 
         <div className="account-auth-container">
           <div className="account-auth-card">
@@ -553,11 +623,15 @@ export function AccountPage() {
   // ─── Authenticated Customer Dashboard ──────────────────────────────────────
   return (
     <div className="page-width account-page">
-      <div className="breadcrumb">
-        <Link to="/">Home</Link>
-        <span>/</span>
-        <span>My Account</span>
-      </div>
+      <nav className="breadcrumb" aria-label="Breadcrumb">
+        <ol>
+          <li>
+            <Link to="/">Home</Link>
+          </li>
+          <li aria-hidden="true">/</li>
+          <li aria-current="page">My Account</li>
+        </ol>
+      </nav>
 
       <div className="account-header">
         <div>
@@ -891,7 +965,7 @@ export function AccountPage() {
                           <button
                             type="button"
                             className="text-link text-xs font-semibold"
-                            onClick={() => setDefaultAddress(addr.id)}
+                            onClick={() => void handleSetDefaultAddress(addr.id)}
                           >
                             Set Default
                           </button>
@@ -900,9 +974,8 @@ export function AccountPage() {
                           type="button"
                           className="text-destructive text-xs flex items-center gap-1 ml-auto font-semibold"
                           onClick={() => {
-                            if (confirm("Are you sure you want to delete this address?")) {
-                              deleteAddress(addr.id);
-                            }
+                            setDeleteError(null);
+                            setDeletingAddress(addr);
                           }}
                         >
                           <Trash2 size={12} /> Delete
@@ -953,7 +1026,12 @@ export function AccountPage() {
                       Authentication Method
                     </label>
                     <div className="text-sm font-medium flex items-center gap-1.5 text-primary">
-                      <ShieldCheck size={16} /> Shopify Customer Account OAuth (PKCE)
+                      <ShieldCheck size={16} />{" "}
+                      {demoPreview
+                        ? "Demo Preview"
+                        : authMethod === "oauth"
+                          ? "Shopify Customer Account (OAuth)"
+                          : "Email & Password (Shopify Account)"}
                     </div>
                   </div>
                 </div>
@@ -973,204 +1051,323 @@ export function AccountPage() {
       </div>
 
       {/* ── ADDRESS MODAL ── */}
-      {showAddressModal && (
-        <div className="modal-backdrop" onClick={() => setShowAddressModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-between items-center mb-5 pb-3 border-b border-border">
-              <div>
-                <p className="text-[11px] uppercase tracking-wider text-primary font-semibold m-0">
-                  Shipping Address
-                </p>
-                <h3 className="font-serif text-2xl font-semibold text-foreground m-0 mt-1">
-                  {editingAddressId ? "Edit Address" : "Add New Address"}
-                </h3>
+      <DialogPrimitive.Root open={showAddressModal} onOpenChange={setShowAddressModal}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="modal-backdrop">
+            <DialogPrimitive.Content
+              className="modal-card"
+              aria-labelledby={`${dialogIds}-address-title`}
+              aria-describedby={undefined}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex justify-between items-center mb-5 pb-3 border-b border-border">
+                <div>
+                  <p className="text-[11px] uppercase tracking-wider text-primary font-semibold m-0">
+                    Shipping Address
+                  </p>
+                  <DialogPrimitive.Title
+                    id={`${dialogIds}-address-title`}
+                    className="font-serif text-2xl font-semibold text-foreground m-0 mt-1"
+                  >
+                    {editingAddressId ? "Edit Address" : "Add New Address"}
+                  </DialogPrimitive.Title>
+                </div>
+                <DialogPrimitive.Close
+                  type="button"
+                  className="p-1.5 rounded-full hover:bg-secondary text-muted-foreground transition-colors"
+                  aria-label="Close"
+                >
+                  <X size={20} />
+                </DialogPrimitive.Close>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowAddressModal(false)}
-                className="p-1.5 rounded-full hover:bg-secondary text-muted-foreground transition-colors"
-                aria-label="Close"
+
+              {addrError && (
+                <div className="auth-alert error mb-4" role="alert">
+                  <AlertCircle size={18} />
+                  <span>{addrError}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleSaveAddress} className="flex flex-col gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="field-group">
+                    <span className="font-medium text-xs">First Name *</span>
+                    <input
+                      type="text"
+                      required
+                      className="field"
+                      value={addrFirst}
+                      onChange={(e) => setAddrFirst(e.target.value)}
+                    />
+                  </label>
+                  <label className="field-group">
+                    <span className="font-medium text-xs">Last Name *</span>
+                    <input
+                      type="text"
+                      required
+                      className="field"
+                      value={addrLast}
+                      onChange={(e) => setAddrLast(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <label className="field-group">
+                  <span className="font-medium text-xs">Company / Landmark (Optional)</span>
+                  <input
+                    type="text"
+                    className="field"
+                    placeholder="e.g. Opposite Satyamev Hospital"
+                    value={addrCompany}
+                    onChange={(e) => setAddrCompany(e.target.value)}
+                  />
+                </label>
+
+                <label className="field-group">
+                  <span className="font-medium text-xs">Address Line 1 *</span>
+                  <input
+                    type="text"
+                    required
+                    className="field"
+                    placeholder="Flat, House no., Building, Street"
+                    value={addr1}
+                    onChange={(e) => setAddr1(e.target.value)}
+                  />
+                </label>
+
+                <label className="field-group">
+                  <span className="font-medium text-xs">Address Line 2 (Optional)</span>
+                  <input
+                    type="text"
+                    className="field"
+                    placeholder="Apartment, suite, unit, etc."
+                    value={addr2}
+                    onChange={(e) => setAddr2(e.target.value)}
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="field-group">
+                    <span className="font-medium text-xs">City *</span>
+                    <input
+                      type="text"
+                      required
+                      className="field"
+                      placeholder="Ahmedabad"
+                      value={addrCity}
+                      onChange={(e) => setAddrCity(e.target.value)}
+                    />
+                  </label>
+                  <label className="field-group">
+                    <span className="font-medium text-xs">State / Province *</span>
+                    <input
+                      type="text"
+                      required
+                      className="field"
+                      placeholder="Gujarat"
+                      value={addrProvince}
+                      onChange={(e) => setAddrProvince(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="field-group">
+                    <span className="font-medium text-xs">PIN / ZIP Code *</span>
+                    <input
+                      type="text"
+                      required
+                      className="field"
+                      placeholder="382424"
+                      value={addrZip}
+                      onChange={(e) => setAddrZip(e.target.value)}
+                    />
+                  </label>
+                  <label className="field-group">
+                    <span className="font-medium text-xs">Phone Number (Optional)</span>
+                    <input
+                      type="tel"
+                      className="field"
+                      placeholder="+91..."
+                      value={addrPhone}
+                      onChange={(e) => setAddrPhone(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <label className="checkbox-label mt-2">
+                  <input
+                    type="checkbox"
+                    checked={addrIsDefault}
+                    onChange={(e) => setAddrIsDefault(e.target.checked)}
+                  />
+                  <span className="text-xs">Set as default shipping address</span>
+                </label>
+
+                <div className="flex justify-end gap-3 mt-4 pt-3 border-t border-border">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setShowAddressModal(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={addrSaving}>
+                    {addrSaving ? "Saving..." : editingAddressId ? "Update Address" : "Save Address"}
+                  </Button>
+                </div>
+              </form>
+            </DialogPrimitive.Content>
+          </DialogPrimitive.Overlay>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
+
+      {/* ── DELETE ADDRESS CONFIRMATION DIALOG ── */}
+      <DialogPrimitive.Root
+        open={deletingAddress !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeletingAddress(null);
+        }}
+      >
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="modal-backdrop">
+            <DialogPrimitive.Content
+              className="modal-card"
+              style={{ maxWidth: 420 }}
+              aria-labelledby={`${dialogIds}-delete-title`}
+              aria-describedby={`${dialogIds}-delete-desc`}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex justify-between items-center mb-3">
+                <DialogPrimitive.Title
+                  id={`${dialogIds}-delete-title`}
+                  className="font-serif text-xl font-semibold text-foreground m-0"
+                >
+                  Delete Address?
+                </DialogPrimitive.Title>
+                <DialogPrimitive.Close
+                  type="button"
+                  className="p-1.5 rounded-full hover:bg-secondary text-muted-foreground transition-colors"
+                  aria-label="Close"
+                >
+                  <X size={18} />
+                </DialogPrimitive.Close>
+              </div>
+              <DialogPrimitive.Description
+                id={`${dialogIds}-delete-desc`}
+                className="text-sm text-muted-foreground mb-4"
               >
-                <X size={20} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveAddress} className="flex flex-col gap-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="field-group">
-                  <span className="font-medium text-xs">First Name *</span>
-                  <input
-                    type="text"
-                    required
-                    className="field"
-                    value={addrFirst}
-                    onChange={(e) => setAddrFirst(e.target.value)}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="font-medium text-xs">Last Name *</span>
-                  <input
-                    type="text"
-                    required
-                    className="field"
-                    value={addrLast}
-                    onChange={(e) => setAddrLast(e.target.value)}
-                  />
-                </label>
-              </div>
-
-              <label className="field-group">
-                <span className="font-medium text-xs">Company / Landmark (Optional)</span>
-                <input
-                  type="text"
-                  className="field"
-                  placeholder="e.g. Opposite Satyamev Hospital"
-                  value={addrCompany}
-                  onChange={(e) => setAddrCompany(e.target.value)}
-                />
-              </label>
-
-              <label className="field-group">
-                <span className="font-medium text-xs">Address Line 1 *</span>
-                <input
-                  type="text"
-                  required
-                  className="field"
-                  placeholder="Flat, House no., Building, Street"
-                  value={addr1}
-                  onChange={(e) => setAddr1(e.target.value)}
-                />
-              </label>
-
-              <label className="field-group">
-                <span className="font-medium text-xs">Address Line 2 (Optional)</span>
-                <input
-                  type="text"
-                  className="field"
-                  placeholder="Apartment, suite, unit, etc."
-                  value={addr2}
-                  onChange={(e) => setAddr2(e.target.value)}
-                />
-              </label>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="field-group">
-                  <span className="font-medium text-xs">City *</span>
-                  <input
-                    type="text"
-                    required
-                    className="field"
-                    placeholder="Ahmedabad"
-                    value={addrCity}
-                    onChange={(e) => setAddrCity(e.target.value)}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="font-medium text-xs">State / Province *</span>
-                  <input
-                    type="text"
-                    required
-                    className="field"
-                    placeholder="Gujarat"
-                    value={addrProvince}
-                    onChange={(e) => setAddrProvince(e.target.value)}
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="field-group">
-                  <span className="font-medium text-xs">PIN / ZIP Code *</span>
-                  <input
-                    type="text"
-                    required
-                    className="field"
-                    placeholder="382424"
-                    value={addrZip}
-                    onChange={(e) => setAddrZip(e.target.value)}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="font-medium text-xs">Phone Number (Optional)</span>
-                  <input
-                    type="tel"
-                    className="field"
-                    placeholder="+91..."
-                    value={addrPhone}
-                    onChange={(e) => setAddrPhone(e.target.value)}
-                  />
-                </label>
-              </div>
-
-              <label className="checkbox-label mt-2">
-                <input
-                  type="checkbox"
-                  checked={addrIsDefault}
-                  onChange={(e) => setAddrIsDefault(e.target.checked)}
-                />
-                <span className="text-xs">Set as default shipping address</span>
-              </label>
-
-              <div className="flex justify-end gap-3 mt-4 pt-3 border-t border-border">
-                <Button type="button" variant="outline" onClick={() => setShowAddressModal(false)}>
+                Remove{" "}
+                <strong>
+                  {deletingAddress?.address1}
+                  {deletingAddress?.city ? `, ${deletingAddress.city}` : ""}
+                </strong>{" "}
+                from your saved addresses?
+              </DialogPrimitive.Description>
+              {deleteError && (
+                <div className="auth-alert error mb-4" role="alert">
+                  <AlertCircle size={18} />
+                  <span>{deleteError}</span>
+                </div>
+              )}
+              <div className="flex justify-end gap-3 pt-3 border-t border-border">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setDeletingAddress(null)}
+                  disabled={deletingBusy}
+                >
                   Cancel
                 </Button>
-                <Button type="submit" disabled={addrSaving}>
-                  {addrSaving ? "Saving..." : editingAddressId ? "Update Address" : "Save Address"}
+                <Button
+                  type="button"
+                  variant="destructive"
+                  onClick={() => void handleConfirmDeleteAddress()}
+                  disabled={deletingBusy}
+                >
+                  {deletingBusy ? "Deleting..." : "Delete Address"}
                 </Button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </DialogPrimitive.Content>
+          </DialogPrimitive.Overlay>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
 
       {/* ── PROFILE EDIT MODAL ── */}
-      {showProfileModal && (
-        <div className="modal-backdrop" onClick={() => setShowProfileModal(false)}>
-          <div
-            className="modal-card"
-            style={{ maxWidth: 440 }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 className="font-bold text-xl mb-4">Edit Profile</h3>
-            {profileSuccess ? (
-              <div className="p-4 bg-primary/10 text-primary rounded flex items-center gap-2 mb-4">
-                <Check size={18} /> Profile updated successfully!
+      <DialogPrimitive.Root open={showProfileModal} onOpenChange={setShowProfileModal}>
+        <DialogPrimitive.Portal>
+          <DialogPrimitive.Overlay className="modal-backdrop">
+            <DialogPrimitive.Content
+              className="modal-card"
+              style={{ maxWidth: 440 }}
+              aria-labelledby={`${dialogIds}-profile-title`}
+              aria-describedby={undefined}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex justify-between items-center mb-4">
+                <DialogPrimitive.Title
+                  id={`${dialogIds}-profile-title`}
+                  className="font-bold text-xl m-0"
+                >
+                  Edit Profile
+                </DialogPrimitive.Title>
+                <DialogPrimitive.Close
+                  type="button"
+                  className="p-1.5 rounded-full hover:bg-secondary text-muted-foreground transition-colors"
+                  aria-label="Close"
+                >
+                  <X size={18} />
+                </DialogPrimitive.Close>
               </div>
-            ) : null}
-            <form onSubmit={handleSaveProfile} className="flex flex-col gap-3">
-              <label className="field-group">
-                <span>First Name</span>
-                <input
-                  type="text"
-                  required
-                  className="field"
-                  value={editFirstName}
-                  onChange={(e) => setEditFirstName(e.target.value)}
-                />
-              </label>
-              <label className="field-group">
-                <span>Last Name</span>
-                <input
-                  type="text"
-                  required
-                  className="field"
-                  value={editLastName}
-                  onChange={(e) => setEditLastName(e.target.value)}
-                />
-              </label>
-              <div className="flex justify-end gap-3 mt-4 pt-3 border-t">
-                <Button type="button" variant="outline" onClick={() => setShowProfileModal(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" disabled={profileSaving}>
-                  {profileSaving ? "Saving..." : "Save Changes"}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+              {profileSuccess ? (
+                <div className="p-4 bg-primary/10 text-primary rounded flex items-center gap-2 mb-4" role="status">
+                  <Check size={18} /> Profile updated successfully!
+                </div>
+              ) : null}
+              {profileError && (
+                <div className="auth-alert error mb-4" role="alert">
+                  <AlertCircle size={18} />
+                  <span>{profileError}</span>
+                </div>
+              )}
+              <form onSubmit={handleSaveProfile} className="flex flex-col gap-3">
+                <label className="field-group">
+                  <span>First Name</span>
+                  <input
+                    type="text"
+                    required
+                    className="field"
+                    value={editFirstName}
+                    onChange={(e) => setEditFirstName(e.target.value)}
+                  />
+                </label>
+                <label className="field-group">
+                  <span>Last Name</span>
+                  <input
+                    type="text"
+                    required
+                    className="field"
+                    value={editLastName}
+                    onChange={(e) => setEditLastName(e.target.value)}
+                  />
+                </label>
+                <div className="flex justify-end gap-3 mt-4 pt-3 border-t">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setShowProfileModal(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={profileSaving}>
+                    {profileSaving ? "Saving..." : "Save Changes"}
+                  </Button>
+                </div>
+              </form>
+            </DialogPrimitive.Content>
+          </DialogPrimitive.Overlay>
+        </DialogPrimitive.Portal>
+      </DialogPrimitive.Root>
     </div>
   );
 }

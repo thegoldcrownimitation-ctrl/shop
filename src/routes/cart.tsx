@@ -8,6 +8,7 @@ export const Route = createFileRoute("/cart")({
       "Your Shopping Bag | The Gold Crown",
       "Your Shopping Bag at The Gold Crown, Chandkheda, Ahmedabad. Explore our imitation jewellery demo collection.",
       "/cart",
+      { noindex: true },
     ),
 });
 function Page() {

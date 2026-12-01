@@ -13,6 +13,7 @@ export const Route = createFileRoute("/register")({
       "Create Account | The Gold Crown",
       "Join The Gold Crown to save your favourite jewellery pieces, track orders, and receive festive offers.",
       "/register",
+      { noindex: true },
     ),
 });
 

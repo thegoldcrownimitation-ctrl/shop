@@ -1,6 +1,7 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, isRedirect, redirect } from "@tanstack/react-router";
 import { Catalogue, validateCatalogueSearch } from "@/components/storefront/catalogue";
-import { categories } from "@/data/store";
+import { categories, type Product } from "@/data/store";
+import { commerce } from "@/services/commerce";
 import { pageHead } from "@/utils/page-head";
 
 function collectionName(slug: string): string {
@@ -10,16 +11,52 @@ function collectionName(slug: string): string {
   );
 }
 
+type CollectionResult = { products: Product[]; title: string; description: string } | null;
+
 export const Route = createFileRoute("/collections/$slug")({
   // Sort, filters and "Load more" depth live in the URL so Back restores the grid.
   validateSearch: validateCatalogueSearch,
+  loader: async ({ params, context }): Promise<{ collection: CollectionResult | undefined }> => {
+    try {
+      const col = await commerce.getCollectionProducts(params.slug);
+      if (col === null) {
+        const target = await commerce.getUrlRedirect(`/collections/${params.slug}`);
+        if (target && target.startsWith("/collections/")) {
+          const nextSlug = target.replace(/^\/collections\//, "").split(/[?#]/)[0];
+          if (nextSlug && nextSlug !== params.slug) {
+            throw redirect({
+              to: "/collections/$slug",
+              params: { slug: nextSlug },
+              statusCode: 301,
+            });
+          }
+        }
+      }
+      context.queryClient.setQueryData(["commerce", "collection", params.slug], col);
+      return { collection: col };
+    } catch (err) {
+      if (isRedirect(err)) throw err;
+      return { collection: undefined };
+    }
+  },
   component: Page,
-  head: ({ params }) =>
-    pageHead(
-      `${collectionName(params.slug)} | The Gold Crown`,
-      "Explore The Gold Crown imitation jewellery collection. Necklace sets, earrings, bangles and festive jewellery from Chandkheda, Ahmedabad.",
-      `/collections/${params.slug}`,
-    ),
+  head: ({ loaderData, params }) => {
+    const col = loaderData?.collection;
+    const title = col?.title?.trim()
+      ? `${col.title.trim()} | The Gold Crown`
+      : `${collectionName(params.slug)} | The Gold Crown`;
+    const description =
+      col?.description?.trim() ||
+      "Explore The Gold Crown imitation jewellery collection. Necklace sets, earrings, bangles and festive jewellery from Chandkheda, Ahmedabad.";
+    const image =
+      col?.products[0]?.image ||
+      categories.find((c) => c.slug === params.slug)?.image ||
+      undefined;
+
+    return pageHead(title, description, `/collections/${params.slug}`, {
+      ...(image ? { image } : {}),
+    });
+  },
 });
 
 function Page() {

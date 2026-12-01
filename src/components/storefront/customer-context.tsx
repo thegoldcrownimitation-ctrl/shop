@@ -2,13 +2,16 @@ import { createContext, useContext, useState, useEffect, useCallback, type React
 import {
   type CustomerProfile,
   type CustomerAddress,
-  getPersistedCustomerToken,
+  getPersistedCustomerSession,
+  isTokenExpiringSoon,
+  renewCustomerToken,
   loginCustomer,
   registerCustomer,
   recoverCustomerPassword,
   resetCustomerPasswordByUrl,
   logoutCustomer,
   fetchCustomerProfile,
+  updateCustomerProfile,
   addCustomerAddress,
   updateCustomerAddress,
   deleteCustomerAddress,
@@ -32,6 +35,7 @@ import { isShopifyConfigured } from "@/lib/shopify";
 interface CustomerContextType {
   customer: CustomerProfile | null;
   token: string | null;
+  authMethod: "oauth" | "password" | null;
   loading: boolean;
   error: string | null;
   isCustomerAccountApiConfigured: boolean;
@@ -87,24 +91,54 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       if (session.authenticated && session.customer) {
         setCustomer(session.customer);
         setToken("oauth_session_active");
-        setLoading(false);
+        return;
+      }
+      if (session.authenticated && session.error) {
+        // Temporary OAuth upstream failure: keep signed-in state instead of logging out.
+        setToken("oauth_session_active");
+        setError("We couldn't refresh your account right now. Please try again.");
         return;
       }
 
-      // 2. Fallback: check legacy Storefront token
-      const legacyToken = getPersistedCustomerToken();
-      if (legacyToken && isShopifyConfigured) {
-        setToken(legacyToken);
-        const legacyProfile = await fetchCustomerProfile(legacyToken);
-        if (legacyProfile) {
-          setCustomer(legacyProfile);
-          const cartId = getPersistedCartId();
-          if (cartId) {
-            associateCustomerWithCart(cartId, legacyToken).catch(() => {});
+      // 2. Fallback: check legacy Storefront token (renewing proactively when near expiry)
+      const persisted = getPersistedCustomerSession();
+      if (persisted && isShopifyConfigured) {
+        let activeToken = persisted.accessToken;
+        if (isTokenExpiringSoon(persisted.expiresAt)) {
+          try {
+            const renewed = await renewCustomerToken(activeToken);
+            if (renewed) {
+              activeToken = renewed.accessToken;
+            } else {
+              // Shopify rejected renewal (expired/revoked)
+              setToken(null);
+              setCustomer(null);
+              return;
+            }
+          } catch (renewErr) {
+            // Transient renewal error: keep the current token and still attempt profile fetch.
+            console.warn("[customer-context] Token renewal failed transiently:", renewErr);
           }
-        } else {
-          setToken(null);
-          setCustomer(null);
+        }
+
+        setToken(activeToken);
+        try {
+          const legacyProfile = await fetchCustomerProfile(activeToken);
+          if (legacyProfile) {
+            setCustomer(legacyProfile);
+            const cartId = getPersistedCartId();
+            if (cartId) {
+              associateCustomerWithCart(cartId, activeToken).catch(() => {});
+            }
+          } else {
+            // Shopify confirmed the token is invalid/expired.
+            setToken(null);
+            setCustomer(null);
+          }
+        } catch (profileErr) {
+          // Transient error: keep token & existing customer so the shopper isn't logged out.
+          console.warn("[customer-context] Transient profile fetch failure:", profileErr);
+          setError("We couldn't reach your account right now. Please try again.");
         }
       } else {
         setCustomer(null);
@@ -112,6 +146,7 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       }
     } catch (err) {
       console.warn("[customer-context] Failed to refresh profile:", err);
+      setError("We couldn't reach your account right now. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -142,6 +177,10 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
       try {
         if (isCustomerAccountApiConfigured && token === "oauth_session_active") {
           await updateCustomerProfileInfo(params);
+        } else if (token) {
+          await updateCustomerProfile(token, params);
+        } else {
+          throw new Error("You must be signed in to update your profile.");
         }
         await refreshProfile();
       } catch (err) {
@@ -254,6 +293,9 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
         await refreshProfile();
       } else if (token) {
         await updateCustomerAddress(token, id, address);
+        if (isDefault) {
+          await setDefaultCustomerAddress(token, id);
+        }
         await refreshProfile();
       } else {
         throw new Error("You must be logged in to update an address.");
@@ -295,11 +337,15 @@ export function CustomerProvider({ children }: { children: ReactNode }) {
     [token, customer, refreshProfile],
   );
 
+  const authMethod: "oauth" | "password" | null =
+    token === "oauth_session_active" ? "oauth" : token ? "password" : null;
+
   return (
     <CustomerContext.Provider
       value={{
         customer,
         token,
+        authMethod,
         loading,
         error,
         isCustomerAccountApiConfigured,

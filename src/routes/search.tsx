@@ -13,6 +13,7 @@ export const Route = createFileRoute("/search")({
         : "Search Jewellery | The Gold Crown",
       "Search Jewellery at The Gold Crown, Chandkheda, Ahmedabad. Explore our imitation jewellery demo collection.",
       "/search",
+      { noindex: true },
     ),
 });
 

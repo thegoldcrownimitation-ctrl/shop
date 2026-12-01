@@ -15,15 +15,18 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { pageHead } from "@/utils/page-head";
-import { resetCustomerPasswordByUrl } from "@/services/shopify-customer";
+import { activateCustomerByUrl, resetCustomerPasswordByUrl } from "@/services/shopify-customer";
 
 interface ResetPasswordSearchParams {
   reset_url?: string | undefined;
+  activation_url?: string | undefined;
 }
 
 export const Route = createFileRoute("/reset-password")({
   validateSearch: (search: Record<string, unknown>): ResetPasswordSearchParams => ({
     reset_url: typeof search["reset_url"] === "string" ? search["reset_url"] : undefined,
+    activation_url:
+      typeof search["activation_url"] === "string" ? search["activation_url"] : undefined,
   }),
   component: ResetPasswordPage,
   head: () =>
@@ -31,6 +34,7 @@ export const Route = createFileRoute("/reset-password")({
       "Reset Your Password | The Gold Crown",
       "Enter your new password below to secure your account at The Gold Crown.",
       "/reset-password",
+      { noindex: true },
     ),
 });
 
@@ -38,8 +42,9 @@ export function ResetPasswordPage() {
   const search = Route.useSearch();
   const navigate = useNavigate();
 
-  // Safely capture original reset URL in application memory
-  const [resetUrl, setResetUrl] = useState<string | null>(null);
+  // Safely capture original reset or activation URL in application memory
+  const [targetUrl, setTargetUrl] = useState<string | null>(null);
+  const [isActivation, setIsActivation] = useState(false);
   const [urlEvaluated, setUrlEvaluated] = useState(false);
 
   // Form states
@@ -51,21 +56,27 @@ export function ResetPasswordPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState(false);
 
-  // On mount, extract the reset_url from search or window.location, then sanitize visible browser URL
+  // On mount, extract reset_url or activation_url, then sanitize visible browser URL
   useEffect(() => {
-    let captured = search.reset_url;
+    let capturedReset = search.reset_url;
+    let capturedActivation = search.activation_url;
 
-    if (!captured && typeof window !== "undefined") {
+    if ((!capturedReset && !capturedActivation) && typeof window !== "undefined") {
       try {
         const params = new URLSearchParams(window.location.search);
-        captured = params.get("reset_url") || undefined;
+        capturedReset = params.get("reset_url") || undefined;
+        capturedActivation = params.get("activation_url") || undefined;
       } catch {
         // ignore
       }
     }
 
+    const activation = Boolean(capturedActivation && capturedActivation.trim().startsWith("http"));
+    const captured = activation ? capturedActivation : capturedReset;
+
     if (captured && captured.trim().startsWith("http")) {
-      setResetUrl(captured.trim());
+      setTargetUrl(captured.trim());
+      setIsActivation(activation);
 
       // Sanitize URL from browser address bar and history to protect the sensitive token
       if (typeof window !== "undefined" && window.history?.replaceState) {
@@ -78,7 +89,7 @@ export function ResetPasswordPage() {
     }
 
     setUrlEvaluated(true);
-  }, [search.reset_url]);
+  }, [search.reset_url, search.activation_url]);
 
   // Password strength calculations
   const passwordChecks = useMemo(() => {
@@ -110,9 +121,11 @@ export function ResetPasswordPage() {
     e.preventDefault();
     setErrorMessage(null);
 
-    if (!resetUrl) {
+    if (!targetUrl) {
       setErrorMessage(
-        "The password reset link is missing or has expired. Please request a new link.",
+        isActivation
+          ? "The account activation link is missing or has expired. Please request a new invitation."
+          : "The password reset link is missing or has expired. Please request a new link.",
       );
       return;
     }
@@ -130,13 +143,17 @@ export function ResetPasswordPage() {
     setSubmitting(true);
 
     try {
-      await resetCustomerPasswordByUrl(resetUrl, newPassword);
+      if (isActivation) {
+        await activateCustomerByUrl(targetUrl, newPassword);
+      } else {
+        await resetCustomerPasswordByUrl(targetUrl, newPassword);
+      }
       setIsSuccess(true);
     } catch (err) {
       setErrorMessage(
         err instanceof Error
           ? err.message
-          : "Unable to reset password. The link may have expired or already been used.",
+          : "Unable to update password. The link may have expired or already been used.",
       );
     } finally {
       setSubmitting(false);
@@ -168,7 +185,7 @@ export function ResetPasswordPage() {
           </div>
 
           <h1 style={{ fontSize: "1.75rem", fontWeight: 700, margin: "0 0 0.5rem" }}>
-            Password Updated
+            {isActivation ? "Account Activated" : "Password Updated"}
           </h1>
           <p
             style={{
@@ -178,8 +195,9 @@ export function ResetPasswordPage() {
               margin: "0 0 1.75rem",
             }}
           >
-            Your Shopify customer password has been successfully updated. You can now sign in with
-            your new credentials.
+            {isActivation
+              ? "Your Gold Crown customer account is now active. You can sign in with your email and password."
+              : "Your Shopify customer password has been successfully updated. You can now sign in with your new credentials."}
           </p>
 
           <Button
@@ -188,7 +206,7 @@ export function ResetPasswordPage() {
             onClick={() => navigate({ to: "/login" })}
             style={{ fontWeight: 600 }}
           >
-            Sign In with New Password
+            {isActivation ? "Sign In to Your Account" : "Sign In with New Password"}
           </Button>
 
           <div style={{ marginTop: "1.25rem" }}>
@@ -206,7 +224,7 @@ export function ResetPasswordPage() {
   }
 
   // ── 2. INVALID / MISSING RESET LINK SCREEN ──
-  if (urlEvaluated && !resetUrl) {
+  if (urlEvaluated && !targetUrl) {
     return (
       <div className="account-container page-width">
         <div
@@ -301,10 +319,12 @@ export function ResetPasswordPage() {
             The Gold Crown
           </div>
           <h1 style={{ fontSize: "1.75rem", fontWeight: 700, margin: "0 0 0.4rem" }}>
-            Reset Your Password
+            {isActivation ? "Activate Your Account" : "Reset Your Password"}
           </h1>
           <p style={{ color: "var(--muted-foreground)", fontSize: "0.95rem", margin: 0 }}>
-            Enter your new password below to secure your account.
+            {isActivation
+              ? "Choose a password below to activate your account."
+              : "Enter your new password below to secure your account."}
           </p>
         </div>
 
@@ -537,11 +557,12 @@ export function ResetPasswordPage() {
           >
             {submitting ? (
               <span style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem" }}>
-                <KeyRound size={18} className="animate-spin" /> Updating Password...
+                <KeyRound size={18} className="animate-spin" />{" "}
+                {isActivation ? "Activating Account..." : "Updating Password..."}
               </span>
             ) : (
               <span style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem" }}>
-                <KeyRound size={18} /> Reset Password
+                <KeyRound size={18} /> {isActivation ? "Activate Account" : "Reset Password"}
               </span>
             )}
           </Button>

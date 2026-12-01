@@ -14,6 +14,7 @@ export const Route = createFileRoute("/login")({
       "Sign In | The Gold Crown",
       "Sign in to your customer account at The Gold Crown to access your orders and saved addresses.",
       "/login",
+      { noindex: true },
     ),
 });
 

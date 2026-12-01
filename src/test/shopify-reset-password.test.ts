@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   validateAndNormalizeResetUrl,
+  validateAndNormalizeActivationUrl,
   handleCustomerResetPassword,
+  handleCustomerActivateAccount,
   getClientIp,
 } from "@/server/shopify-reset-password";
 
@@ -259,6 +261,37 @@ describe("Shopify Reset Password Backend Security", () => {
         "https://thegoldcrownjewellery.com/account/reset/1/token",
       );
       expect(result.normalizedUrl).toBe("https://other-store.myshopify.com/account/reset/1/token");
+    });
+
+    it("validates and activates legacy account activation links", async () => {
+      const activationUrl = "https://thegoldcrownimitation.myshopify.com/account/activate/123/tok";
+      expect(validateAndNormalizeActivationUrl(activationUrl)).toEqual({
+        valid: true,
+        normalizedUrl: activationUrl,
+      });
+      expect(
+        validateAndNormalizeActivationUrl("https://thegoldcrownimitation.myshopify.com/account/reset/1/t")
+          .valid,
+      ).toBe(false);
+
+      shopifyReply = () =>
+        jsonResponse({
+          data: {
+            customerActivateByUrl: {
+              customer: { id: "gid://shopify/Customer/1" },
+              customerAccessToken: { accessToken: "t", expiresAt: "2027-01-01" },
+              customerUserErrors: [],
+            },
+          },
+        });
+      const req = new Request("https://thegoldcrownjewellery.com/api/customer/activate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-real-ip": nextIp() },
+        body: JSON.stringify({ activationUrl, password: "NewPassword1" }),
+      });
+      const res = await handleCustomerActivateAccount(req);
+      expect(res.status).toBe(200);
+      expect((await res.json()).ok).toBe(true);
     });
   });
 

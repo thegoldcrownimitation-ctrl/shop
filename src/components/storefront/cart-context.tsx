@@ -48,6 +48,7 @@ import {
   type ShopifyCartLine,
 } from "@/services/shopify-cart";
 import { useCustomer } from "./customer-context";
+import { trackAddToCart } from "@/services/shopify-analytics";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -593,6 +594,7 @@ function ShopifyCartProvider({ children }: { children: ReactNode }) {
         // Nothing was added: don't let the product page claim "Added to your bag".
         rejectWhen: (warnings) => warnings.some((w) => w.code === "MERCHANDISE_OUT_OF_STOCK"),
       });
+      trackAddToCart({ cartId: cartIdRef.current, merchandiseId, quantity: qty });
     },
     [withCart],
   );

@@ -133,47 +133,67 @@ export function getClientIp(request: Request): string | null {
   return ip || null;
 }
 
-// ─── Reset URL Validation & Normalization ─────────────────────────────────────
+// ─── Reset & Activation URL Validation & Normalization ──────────────────────────
 
-export function validateAndNormalizeResetUrl(rawUrl: string): {
+function validateAndNormalizeCustomerPathUrl(
+  rawUrl: string,
+  requiredPrefix: "/account/reset/" | "/account/activate/",
+  label: string,
+): {
   valid: boolean;
   normalizedUrl?: string;
   error?: string;
 } {
   if (!rawUrl || typeof rawUrl !== "string") {
-    return { valid: false, error: "Reset URL is required." };
+    return { valid: false, error: `${label} URL is required.` };
   }
 
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
   } catch {
-    return { valid: false, error: "Malformed reset URL provided." };
+    return { valid: false, error: `Malformed ${label.toLowerCase()} URL provided.` };
   }
 
-  // Must be HTTPS
   if (parsed.protocol !== "https:") {
-    return { valid: false, error: "Reset URL must use secure HTTPS protocol." };
+    return { valid: false, error: `${label} URL must use secure HTTPS protocol.` };
   }
 
   const host = parsed.hostname.toLowerCase();
-
-  // Check domain against allowed whitelist or .myshopify.com wildcard
   if (!isAllowedResetHost(host)) {
-    return { valid: false, error: "Invalid reset URL domain." };
+    return { valid: false, error: `Invalid ${label.toLowerCase()} URL domain.` };
   }
 
-  // Check path: Shopify customer reset paths begin with /account/reset/
-  if (!parsed.pathname.startsWith("/account/reset/")) {
-    return { valid: false, error: "Invalid password reset path." };
+  if (!parsed.pathname.startsWith(requiredPrefix)) {
+    return {
+      valid: false,
+      error:
+        requiredPrefix === "/account/reset/"
+          ? "Invalid password reset path."
+          : "Invalid account activation path.",
+    };
   }
 
-  // Normalize host to canonical myshopify store domain if pointing to custom domain
-  // (Shopify Storefront API reliably validates resetUrl when using the myshopify domain)
   const canonicalHost = host.endsWith(".myshopify.com") ? host : storeDomain();
   const normalizedUrl = `https://${canonicalHost}${parsed.pathname}${parsed.search}`;
 
   return { valid: true, normalizedUrl };
+}
+
+export function validateAndNormalizeResetUrl(rawUrl: string): {
+  valid: boolean;
+  normalizedUrl?: string;
+  error?: string;
+} {
+  return validateAndNormalizeCustomerPathUrl(rawUrl, "/account/reset/", "Reset");
+}
+
+export function validateAndNormalizeActivationUrl(rawUrl: string): {
+  valid: boolean;
+  normalizedUrl?: string;
+  error?: string;
+} {
+  return validateAndNormalizeCustomerPathUrl(rawUrl, "/account/activate/", "Activation");
 }
 
 // ─── GraphQL Mutation ─────────────────────────────────────────────────────────
@@ -200,29 +220,65 @@ const CUSTOMER_RESET_BY_URL = /* GraphQL */ `
   }
 `;
 
-interface ResetResponseData {
-  customerResetByUrl?: {
-    customer?: {
-      id: string;
-      email?: string;
-      firstName?: string;
-      lastName?: string;
-    } | null;
-    customerAccessToken?: {
-      accessToken: string;
-      expiresAt: string;
-    } | null;
-    customerUserErrors?: Array<{
-      code: string;
-      field: string[];
-      message: string;
-    }>;
+const CUSTOMER_ACTIVATE_BY_URL = /* GraphQL */ `
+  mutation activateCustomerByUrl($activationUrl: URL!, $password: String!) {
+    customerActivateByUrl(activationUrl: $activationUrl, password: $password) {
+      customer {
+        id
+        email
+        firstName
+        lastName
+      }
+      customerAccessToken {
+        accessToken
+        expiresAt
+      }
+      customerUserErrors {
+        code
+        field
+        message
+      }
+    }
+  }
+`;
+
+interface CustomerMutationPayload {
+  customer?: {
+    id: string;
+    email?: string;
+    firstName?: string;
+    lastName?: string;
   } | null;
+  customerAccessToken?: {
+    accessToken: string;
+    expiresAt: string;
+  } | null;
+  customerUserErrors?: Array<{
+    code: string;
+    field: string[];
+    message: string;
+  }>;
 }
 
-// ─── Main Request Handler ─────────────────────────────────────────────────────
+interface ResetResponseData {
+  customerResetByUrl?: CustomerMutationPayload | null;
+  customerActivateByUrl?: CustomerMutationPayload | null;
+}
 
-export async function handleCustomerResetPassword(request: Request): Promise<Response> {
+// ─── Main Request Handlers ────────────────────────────────────────────────────
+
+export function handleCustomerResetPassword(request: Request): Promise<Response> {
+  return handleCustomerPasswordUrlAction(request, "reset");
+}
+
+export function handleCustomerActivateAccount(request: Request): Promise<Response> {
+  return handleCustomerPasswordUrlAction(request, "activate");
+}
+
+async function handleCustomerPasswordUrlAction(
+  request: Request,
+  mode: "reset" | "activate",
+): Promise<Response> {
   const securityHeaders = {
     "Content-Type": "application/json",
     "Cache-Control": "no-store, no-cache, must-revalidate, private",
@@ -251,7 +307,7 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
   }
 
   // 3. Parse JSON Body
-  let body: { resetUrl?: unknown; password?: unknown };
+  let body: { resetUrl?: unknown; activationUrl?: unknown; password?: unknown };
   try {
     body = await request.json();
   } catch {
@@ -261,7 +317,8 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
     });
   }
 
-  const { resetUrl, password } = body;
+  const rawTargetUrl = mode === "activate" ? body.activationUrl : body.resetUrl;
+  const { password } = body;
 
   // 4. Validate Password
   if (!password || typeof password !== "string") {
@@ -292,23 +349,31 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
     );
   }
 
-  // 5. Validate & Normalize Reset URL
-  if (!resetUrl || typeof resetUrl !== "string") {
+  // 5. Validate & Normalize Reset/Activation URL
+  if (!rawTargetUrl || typeof rawTargetUrl !== "string") {
     return new Response(
       JSON.stringify({
         ok: false,
-        error: "Password reset link is missing or invalid. Please check your reset email.",
+        error:
+          mode === "activate"
+            ? "Account activation link is missing or invalid. Please check your invitation email."
+            : "Password reset link is missing or invalid. Please check your reset email.",
       }),
       { status: 400, headers: securityHeaders },
     );
   }
 
-  const urlValidation = validateAndNormalizeResetUrl(resetUrl);
+  const urlValidation =
+    mode === "activate"
+      ? validateAndNormalizeActivationUrl(rawTargetUrl)
+      : validateAndNormalizeResetUrl(rawTargetUrl);
   if (!urlValidation.valid || !urlValidation.normalizedUrl) {
     return new Response(
       JSON.stringify({
         ok: false,
-        error: urlValidation.error || "Invalid password reset URL.",
+        error:
+          urlValidation.error ||
+          (mode === "activate" ? "Invalid account activation URL." : "Invalid password reset URL."),
       }),
       { status: 400, headers: securityHeaders },
     );
@@ -328,7 +393,7 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
     );
   }
 
-  // 7. Execute Shopify Storefront API customerResetByUrl Mutation
+  // 7. Execute Shopify Storefront API mutation
   const shopifyHeaders: Record<string, string> = { "Content-Type": "application/json" };
   if (privateToken) {
     shopifyHeaders["Shopify-Storefront-Private-Token"] = privateToken;
@@ -337,17 +402,17 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
     shopifyHeaders["X-Shopify-Storefront-Access-Token"] = publicToken;
   }
 
+  const query = mode === "activate" ? CUSTOMER_ACTIVATE_BY_URL : CUSTOMER_RESET_BY_URL;
+  const variables =
+    mode === "activate"
+      ? { activationUrl: urlValidation.normalizedUrl, password }
+      : { resetUrl: urlValidation.normalizedUrl, password };
+
   try {
     const shopifyRes = await fetch(shopifyEndpoint(), {
       method: "POST",
       headers: shopifyHeaders,
-      body: JSON.stringify({
-        query: CUSTOMER_RESET_BY_URL,
-        variables: {
-          resetUrl: urlValidation.normalizedUrl,
-          password,
-        },
-      }),
+      body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
@@ -383,7 +448,9 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
           JSON.stringify({
             ok: false,
             error:
-              "This password reset link is invalid, expired, or has already been used. Please request a new password reset email.",
+              mode === "activate"
+                ? "This account activation link is invalid, expired, or has already been used."
+                : "This password reset link is invalid, expired, or has already been used. Please request a new password reset email.",
             code: "LINK_EXPIRED_OR_INVALID",
           }),
           { status: 400, headers: securityHeaders },
@@ -393,18 +460,22 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
       return new Response(
         JSON.stringify({
           ok: false,
-          error: "Unable to reset password. Please try again or request a new reset link.",
+          error:
+            mode === "activate"
+              ? "Unable to activate account. Please request a new invitation link."
+              : "Unable to reset password. Please try again or request a new reset link.",
         }),
         { status: 400, headers: securityHeaders },
       );
     }
 
-    const payload = json.data?.customerResetByUrl;
+    const payload =
+      mode === "activate" ? json.data?.customerActivateByUrl : json.data?.customerResetByUrl;
     if (!payload) {
       return new Response(
         JSON.stringify({
           ok: false,
-          error: "Unexpected response from Shopify. Please request a new reset link.",
+          error: "Unexpected response from Shopify. Please request a new link.",
         }),
         { status: 500, headers: securityHeaders },
       );
@@ -427,7 +498,9 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
           JSON.stringify({
             ok: false,
             error:
-              "This password reset link is invalid or has expired. Please request a new reset link.",
+              mode === "activate"
+                ? "This activation link is invalid or has expired. Please request a new invitation."
+                : "This password reset link is invalid or has expired. Please request a new reset link.",
             code: "LINK_EXPIRED_OR_INVALID",
           }),
           { status: 400, headers: securityHeaders },
@@ -448,7 +521,7 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
       return new Response(
         JSON.stringify({
           ok: false,
-          error: userErr.message || "Unable to reset password. Please try again.",
+          error: userErr.message || "Unable to complete request. Please try again.",
           code: userErr.code,
         }),
         { status: 400, headers: securityHeaders },
@@ -461,7 +534,9 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
         JSON.stringify({
           ok: true,
           message:
-            "Your password has been updated successfully. You can now sign in with your new password.",
+            mode === "activate"
+              ? "Your account has been activated. You can now sign in with your password."
+              : "Your password has been updated successfully. You can now sign in with your new password.",
         }),
         { status: 200, headers: securityHeaders },
       );
@@ -470,7 +545,7 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
     return new Response(
       JSON.stringify({
         ok: false,
-        error: "Password reset could not be completed. Please request a new reset link.",
+        error: "Request could not be completed. Please request a new link.",
       }),
       { status: 400, headers: securityHeaders },
     );

@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { commerce } from "@/services/commerce";
 import { type Product } from "@/data/store";
 import { ProductCard } from "@/components/storefront/product-card";
+import { ProductGridSkeleton } from "@/components/storefront/product-grid-skeleton";
 import { pageHead } from "@/utils/page-head";
 
 export const Route = createFileRoute("/wishlist")({
@@ -15,25 +16,28 @@ export const Route = createFileRoute("/wishlist")({
       "My Wishlist | The Gold Crown",
       "View your saved jewellery pieces at The Gold Crown.",
       "/wishlist",
+      { noindex: true },
     ),
 });
 
 function WishlistPage() {
   const { wishlistIds, remove, clearWishlist, count, hydrated } = useWishlist();
-  const [catalogue, setCatalogue] = useState<Product[] | null>(null);
+  const [resolvedProducts, setResolvedProducts] = useState<Product[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const hasSaved = count > 0;
 
-  // Load the catalogue once (per retry) and resolve saved IDs from it below, so un-hearting a
-  // card on this page does not refetch or flash a loader.
+  // Fetch only the saved IDs (never the whole catalogue) once per load/retry, then resolve
+  // removals locally without refetching or flashing a loader.
+  const wishlistKey = wishlistIds.join(",");
   useEffect(() => {
     if (!hasSaved) return;
+    if (resolvedProducts !== null) return;
     let cancelled = false;
     commerce
-      .listProducts()
-      .then((all) => {
-        if (!cancelled) setCatalogue(all);
+      .getProductsByIds(wishlistIds)
+      .then((found) => {
+        if (!cancelled) setResolvedProducts(found);
       })
       .catch(() => {
         if (!cancelled) setFailed(true);
@@ -41,15 +45,16 @@ function WishlistPage() {
     return () => {
       cancelled = true;
     };
-  }, [hasSaved, attempt]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasSaved, attempt, resolvedProducts, wishlistKey]);
 
   // Saved order; IDs that no longer resolve (unpublished or deleted products) are kept apart
   // so the visitor can see and prune them instead of being told the wishlist is empty.
   const { products, missingIds } = useMemo(() => {
     const found: Product[] = [];
     const missing: string[] = [];
-    if (catalogue) {
-      const byId = new Map(catalogue.map((p) => [p.id, p]));
+    if (resolvedProducts) {
+      const byId = new Map(resolvedProducts.map((p) => [p.id, p]));
       for (const id of wishlistIds) {
         const p = byId.get(id);
         if (p) found.push(p);
@@ -57,24 +62,29 @@ function WishlistPage() {
       }
     }
     return { products: found, missingIds: missing };
-  }, [catalogue, wishlistIds]);
+  }, [resolvedProducts, wishlistIds]);
 
   const retry = () => {
     setFailed(false);
+    setResolvedProducts(null);
     setAttempt((n) => n + 1);
   };
 
   // The saved list lives in this browser only, so the server (and the hydration render) cannot
   // know it: show the skeleton until it is read, never a premature "empty".
-  const loading = !hydrated || (hasSaved && !catalogue && !failed);
+  const loading = !hydrated || (hasSaved && !resolvedProducts && !failed);
 
   return (
     <div className="page-width">
-      <div className="breadcrumb">
-        <Link to="/">Home</Link>
-        <span>/</span>
-        <span>My Wishlist</span>
-      </div>
+      <nav className="breadcrumb" aria-label="Breadcrumb">
+        <ol>
+          <li>
+            <Link to="/">Home</Link>
+          </li>
+          <li aria-hidden="true">/</li>
+          <li aria-current="page">My Wishlist</li>
+        </ol>
+      </nav>
       <div className="page-title">
         <p className="eyebrow text-primary">YOUR SAVED PIECES</p>
         <h1>My Wishlist</h1>
@@ -82,16 +92,10 @@ function WishlistPage() {
       </div>
 
       {loading ? (
-        <div className="product-grid" aria-busy="true" aria-label="Loading your wishlist">
-          {Array.from({ length: Math.min(Math.max(count, 4), 8) }, (_, i) => (
-            <div key={i} className="animate-pulse flex flex-col gap-3" aria-hidden="true">
-              <div className="w-full aspect-[4/5] bg-secondary" />
-              <div className="w-1/3 h-2.5 bg-secondary" />
-              <div className="w-3/4 h-5 bg-secondary" />
-              <div className="w-1/4 h-3.5 bg-secondary" />
-            </div>
-          ))}
-        </div>
+        <ProductGridSkeleton
+          count={Math.min(Math.max(count, 4), 8)}
+          label="Loading your wishlist"
+        />
       ) : !hasSaved ? (
         <div className="empty-state">
           <Heart size={42} />

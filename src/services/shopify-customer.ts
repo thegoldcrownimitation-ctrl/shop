@@ -78,7 +78,7 @@ export interface CustomerAccessToken {
 const TOKEN_KEY = "gc_customer_access_token";
 const EXPIRES_KEY = "gc_customer_token_expires";
 
-export function getPersistedCustomerToken(): string | null {
+export function getPersistedCustomerSession(): CustomerAccessToken | null {
   try {
     const token = localStorage.getItem(TOKEN_KEY);
     const expires = localStorage.getItem(EXPIRES_KEY);
@@ -87,10 +87,23 @@ export function getPersistedCustomerToken(): string | null {
       clearPersistedCustomerToken();
       return null;
     }
-    return token;
+    return { accessToken: token, expiresAt: expires ?? "" };
   } catch {
     return null;
   }
+}
+
+export function getPersistedCustomerToken(): string | null {
+  return getPersistedCustomerSession()?.accessToken ?? null;
+}
+
+export function isTokenExpiringSoon(
+  expiresAt: string | null | undefined,
+  windowMs = 7 * 24 * 60 * 60 * 1000,
+): boolean {
+  if (!expiresAt) return false;
+  const ms = new Date(expiresAt).getTime();
+  return Number.isFinite(ms) && ms - Date.now() <= windowMs;
 }
 
 export function persistCustomerToken(token: string, expiresAt: string): void {
@@ -165,6 +178,42 @@ const CUSTOMER_ACCESS_TOKEN_DELETE = /* GraphQL */ `
       deletedAccessToken
       deletedCustomerAccessTokenId
       userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
+
+const CUSTOMER_ACCESS_TOKEN_RENEW = /* GraphQL */ `
+  mutation customerAccessTokenRenew($customerAccessToken: String!) {
+    customerAccessTokenRenew(customerAccessToken: $customerAccessToken) {
+      customerAccessToken {
+        accessToken
+        expiresAt
+      }
+      userErrors {
+        field
+        message
+      }
+    }
+  }
+`;
+
+const CUSTOMER_UPDATE = /* GraphQL */ `
+  mutation customerUpdate($customerAccessToken: String!, $customer: CustomerUpdateInput!) {
+    customerUpdate(customerAccessToken: $customerAccessToken, customer: $customer) {
+      customer {
+        id
+        firstName
+        lastName
+      }
+      customerAccessToken {
+        accessToken
+        expiresAt
+      }
+      customerUserErrors {
+        code
         field
         message
       }
@@ -488,7 +537,11 @@ export async function fetchCustomerProfile(token: string): Promise<CustomerProfi
       customerAccessToken: token,
     });
 
-    if (!res.customer) return null;
+    if (!res.customer) {
+      // Shopify explicitly confirmed the token is invalid or expired.
+      clearPersistedCustomerToken();
+      return null;
+    }
 
     const raw = res.customer;
     return {
@@ -510,8 +563,66 @@ export async function fetchCustomerProfile(token: string): Promise<CustomerProfi
       })),
     };
   } catch (err) {
+    // Propagate transient network/API errors so callers do not log the customer out.
     console.warn("[shopify-customer] Failed to fetch customer profile:", err);
+    throw err;
+  }
+}
+
+/** Renews a valid Storefront customer access token before it expires. */
+export async function renewCustomerToken(token: string): Promise<CustomerAccessToken | null> {
+  if (!isShopifyConfigured) return null;
+  const res = await shopifyFetch<{
+    customerAccessTokenRenew: {
+      customerAccessToken: CustomerAccessToken | null;
+      userErrors: { message: string }[];
+    };
+  }>(CUSTOMER_ACCESS_TOKEN_RENEW, { customerAccessToken: token });
+
+  const payload = res.customerAccessTokenRenew;
+  if (payload.userErrors.length > 0 || !payload.customerAccessToken) {
+    clearPersistedCustomerToken();
     return null;
+  }
+  persistCustomerToken(
+    payload.customerAccessToken.accessToken,
+    payload.customerAccessToken.expiresAt,
+  );
+  return payload.customerAccessToken;
+}
+
+/** Updates customer profile details (firstName, lastName) via Storefront API. */
+export async function updateCustomerProfile(
+  token: string,
+  params: { firstName?: string; lastName?: string },
+): Promise<void> {
+  if (!isShopifyConfigured) {
+    throw new Error("Shopify integration is not configured in .env.");
+  }
+
+  const res = await shopifyFetch<{
+    customerUpdate: {
+      customer: { id: string } | null;
+      customerAccessToken: CustomerAccessToken | null;
+      customerUserErrors: { code: string; field: string[]; message: string }[];
+    };
+  }>(CUSTOMER_UPDATE, {
+    customerAccessToken: token,
+    customer: {
+      ...(params.firstName !== undefined ? { firstName: params.firstName.trim() } : {}),
+      ...(params.lastName !== undefined ? { lastName: params.lastName.trim() } : {}),
+    },
+  });
+
+  const payload = res.customerUpdate;
+  if (payload.customerUserErrors.length > 0) {
+    throw new Error(payload.customerUserErrors.map((e) => e.message).join("; "));
+  }
+  if (payload.customerAccessToken) {
+    persistCustomerToken(
+      payload.customerAccessToken.accessToken,
+      payload.customerAccessToken.expiresAt,
+    );
   }
 }
 
@@ -645,4 +756,31 @@ export async function resetCustomerPasswordByUrl(
   }
 
   return { ok: true, message: data.message || "Password updated successfully." };
+}
+
+/**
+ * Activate a legacy Shopify customer account using customerActivateByUrl via backend API.
+ */
+export async function activateCustomerByUrl(
+  activationUrl: string,
+  password: string,
+): Promise<{ ok: boolean; message: string }> {
+  const res = await fetch("/api/customer/activate", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ activationUrl, password }),
+  });
+
+  const data = (await res.json().catch(() => ({
+    ok: false,
+    error: "Network response error during account activation.",
+  }))) as { ok?: boolean; message?: string; error?: string; code?: string };
+
+  if (!res.ok || !data.ok) {
+    throw new Error(data.error || "Account activation failed. Please request a new link.");
+  }
+
+  return { ok: true, message: data.message || "Account activated successfully." };
 }

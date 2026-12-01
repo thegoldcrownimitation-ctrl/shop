@@ -12,11 +12,13 @@ import {
   Lock,
   ArrowRight,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { useCart, type CartLineItem } from "./cart-context";
 import { products as demoProducts, money } from "@/data/store";
 import { Button } from "@/components/ui/button";
 import { isShopifyConfigured } from "@/lib/shopify";
+import { shopifyImageUrl } from "@/lib/shopify-image";
 
 export function CartPage() {
   if (isShopifyConfigured) {
@@ -37,11 +39,15 @@ function settle(action: Promise<unknown>): void {
 
 function Breadcrumb() {
   return (
-    <div className="breadcrumb">
-      <Link to="/">Home</Link>
-      <span>/</span>
-      <span>Your Bag</span>
-    </div>
+    <nav className="breadcrumb" aria-label="Breadcrumb">
+      <ol>
+        <li>
+          <Link to="/">Home</Link>
+        </li>
+        <li aria-hidden="true">/</li>
+        <li aria-current="page">Your Bag</li>
+      </ol>
+    </nav>
   );
 }
 
@@ -212,7 +218,12 @@ function ShopifyCartPage() {
                 aria-hidden="true"
               >
                 {line.image ? (
-                  <img src={line.image} alt="" width={100} height={125} />
+                  <img
+                    src={shopifyImageUrl(line.image, 200)}
+                    alt=""
+                    width={100}
+                    height={125}
+                  />
                 ) : (
                   <div className="cart-item-placeholder" />
                 )}
@@ -315,17 +326,25 @@ function ShopifyCartPage() {
                   {removingCode === code.code ? (
                     <Loader2 size={14} className="animate-spin" aria-hidden="true" />
                   ) : (
-                    "×"
+                    <X size={14} aria-hidden="true" />
                   )}
                 </button>
               </div>
             ))}
-            <div className="discount-form">
+            <form
+              className="discount-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleApplyDiscount();
+              }}
+              noValidate
+            >
               <label htmlFor={discountInputId} className="sr-only">
                 Discount code
               </label>
               <input
                 id={discountInputId}
+                type="text"
                 className="field"
                 placeholder="Discount code"
                 autoComplete="off"
@@ -337,15 +356,10 @@ function ShopifyCartPage() {
                   setDiscountInput(e.target.value);
                   setDiscountError(null);
                 }}
-                onKeyDown={(e) => {
-                  if (e.key !== "Enter") return;
-                  e.preventDefault();
-                  void handleApplyDiscount();
-                }}
               />
               <Button
+                type="submit"
                 variant="outline"
-                onClick={() => void handleApplyDiscount()}
                 disabled={discountBusy || !discountInput.trim()}
               >
                 {applyingDiscount ? (
@@ -354,7 +368,7 @@ function ShopifyCartPage() {
                   "Apply"
                 )}
               </Button>
-            </div>
+            </form>
             {discountError && (
               <p id={`${discountInputId}-error`} className="discount-error" role="alert">
                 {discountError}

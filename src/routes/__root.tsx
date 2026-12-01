@@ -17,6 +17,7 @@ import { CustomerProvider } from "@/components/storefront/customer-context";
 import { CartDrawer } from "@/components/storefront/cart-drawer";
 import { Toaster } from "@/components/ui/sonner";
 import { reportLovableError } from "../lib/lovable-error-reporting";
+import { trackPageView } from "@/services/shopify-analytics";
 
 function NotFoundComponent() {
   return (
@@ -129,9 +130,11 @@ function RouteAnnouncer() {
   const [announcement, setAnnouncement] = useState("");
 
   useEffect(() => {
+    trackPageView(router.state.location.pathname);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = router.subscribe("onResolved", (event) => {
       if (!event.fromLocation || !event.pathChanged) return;
+      trackPageView(event.toLocation.pathname);
       clearTimeout(timer);
       // Give <HeadContent> a moment to write the new document.title.
       timer = setTimeout(() => {
