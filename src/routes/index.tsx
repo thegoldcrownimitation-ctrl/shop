@@ -1,15 +1,16 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { ArrowRight, ArrowUpRight, Crown, Gem, Sparkles, Instagram, Loader2 } from "lucide-react";
+import { ArrowRight, ArrowUpRight, Crown, Gem, Sparkles, Instagram } from "lucide-react";
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import { campaign, categories, products as demoProducts, brand, type Product } from "@/data/store";
 import { commerce } from "@/services/commerce";
 import { isShopifyConfigured } from "@/lib/shopify";
 import { ProductCard } from "@/components/storefront/product-card";
+import { ProductGridSkeleton } from "@/components/storefront/product-grid-skeleton";
 import { Newsletter } from "@/components/storefront/newsletter";
 import { pageHead } from "@/utils/page-head";
 
-export const Route = createFileRoute("/")(  {
+export const Route = createFileRoute("/")({
   component: HomePage,
   head: () =>
     pageHead(
@@ -44,6 +45,25 @@ function Heading({
 function HomePage() {
   const [featuredProducts, setFeaturedProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(isShopifyConfigured);
+  // Prefer live Shopify collection imagery; the URLs in store.ts are only a
+  // fallback (they go stale when the merchant changes a collection image).
+  const [liveCollectionImages, setLiveCollectionImages] = useState<Record<string, string>>({});
+  const [brokenImages, setBrokenImages] = useState<Record<string, true>>({});
+  const markBroken = (src: string) =>
+    setBrokenImages((prev) => (prev[src] ? prev : { ...prev, [src]: true }));
+
+  useEffect(() => {
+    let cancelled = false;
+    commerce.listCollections().then((collections) => {
+      if (cancelled) return;
+      const images: Record<string, string> = {};
+      for (const c of collections) if (c.image) images[c.handle] = c.image;
+      setLiveCollectionImages(images);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isShopifyConfigured) return;
@@ -106,42 +126,47 @@ function HomePage() {
       <section className="section page-width">
         <Heading eyebrow="Find your kind of beautiful" title="A Crown for Every Occasion" />
         <div className="category-grid">
-          {categories.map((c) => (
-            <Link
-              key={c.slug}
-              className="category-item"
-              to="/collections/$slug"
-              params={{ slug: c.slug }}
-            >
-              <div className="image-wrap">
-                {c.image ? (
-                  <img
-                    src={c.image}
-                    alt={`${c.name} collection`}
-                    width={1024}
-                    height={1280}
-                    loading="lazy"
-                  />
-                ) : (
-                  <div className="category-placeholder">
-                    <Gem size={38} />
-                    <span>Coming soon</span>
-                  </div>
-                )}
-              </div>
-              <h3>{c.name}</h3>
-            </Link>
-          ))}
+          {categories.map((c) => {
+            const src = liveCollectionImages[c.slug] ?? c.image;
+            return (
+              <Link
+                key={c.slug}
+                className="category-item"
+                to="/collections/$slug"
+                params={{ slug: c.slug }}
+              >
+                <div className="image-wrap">
+                  {src && !brokenImages[src] ? (
+                    <img
+                      src={src}
+                      alt={`${c.name} collection`}
+                      width={1024}
+                      height={1280}
+                      loading="lazy"
+                      onError={() => markBroken(src)}
+                      // An SSR-rendered image can fail before hydration attaches onError.
+                      ref={(el) => {
+                        if (el && el.complete && el.naturalWidth === 0) markBroken(src);
+                      }}
+                    />
+                  ) : (
+                    <div className="category-placeholder">
+                      <Gem size={38} />
+                      {!src && <span>Coming soon</span>}
+                    </div>
+                  )}
+                </div>
+                <h3>{c.name}</h3>
+              </Link>
+            );
+          })}
         </div>
       </section>
       <section className="soft-section">
         <div className="section page-width">
           <Heading eyebrow="The pieces we love" title="The Spotlight Edit" />
           {loading ? (
-            <div className="empty-state" style={{ padding: "40px 0" }}>
-              <Loader2 size={28} className="animate-spin" />
-              <p>Loading our latest jewellery…</p>
-            </div>
+            <ProductGridSkeleton count={4} label="Loading our latest jewellery" />
           ) : (
             <div className="product-grid">
               {spotlight.map((p) => (
@@ -153,7 +178,9 @@ function HomePage() {
       </section>
       <section className="section page-width">
         <Heading eyebrow="A fresh little sparkle" title="New to the Crown" newArrivals />
-        {!loading && (
+        {loading ? (
+          <ProductGridSkeleton count={3} label="Loading new arrivals" />
+        ) : (
           <div className="product-grid">
             {newArrivals.map((p) => (
               <ProductCard product={p} key={p.id} />
@@ -214,11 +241,17 @@ function HomePage() {
             </div>
             <a className="text-link" href={brand.instagram} target="_blank" rel="noreferrer">
               <Instagram size={15} />
-              <span className="hidden sm:inline">@thegoldcrownimitation</span>
+              <span className="hidden sm:inline">
+                @{brand.instagram.replace(/\/+$/, "").split("/").pop()}
+              </span>
               <ArrowUpRight size={15} />
             </a>
           </div>
           <div className="editorial-grid">
+            {loading &&
+              Array.from({ length: 3 }, (_, i) => (
+                <div key={i} className="animate-pulse w-full aspect-[4/5] bg-secondary" />
+              ))}
             {editorial.map((p) => (
               <a
                 href={brand.instagram}
@@ -237,9 +270,7 @@ function HomePage() {
               </a>
             ))}
           </div>
-          <p className="gallery-note">
-            See our real jewellery and latest updates on Instagram.
-          </p>
+          <p className="gallery-note">See our real jewellery and latest updates on Instagram.</p>
         </div>
       </section>
       <Newsletter />

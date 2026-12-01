@@ -5,7 +5,12 @@
  * The cart ID is persisted in localStorage for cross-session continuity.
  */
 
-import { shopifyFetch, ShopifyApiError, STORE_DOMAIN_EXPORT } from "@/lib/shopify";
+import {
+  shopifyFetch,
+  ShopifyApiError,
+  STORE_DOMAIN_EXPORT,
+  type ShopifyFetchOptions,
+} from "@/lib/shopify";
 
 // ─── Types ─────────────────────────────────────────────────────────────────────
 
@@ -24,6 +29,13 @@ export interface ShopifyCartLine {
       handle: string;
     };
     selectedOptions: { name: string; value: string }[];
+    /** False once the variant sells out. Optional only so older fixtures stay valid. */
+    availableForSale?: boolean;
+    /**
+     * Units Shopify can still sell, or null when inventory isn't tracked or the token lacks the
+     * `unauthenticated_read_product_inventory` scope. Treat null/undefined as "unknown".
+     */
+    quantityAvailable?: number | null;
   };
   cost: {
     totalAmount: { amount: string; currencyCode: string };
@@ -48,6 +60,23 @@ export interface CartUserError {
   code?: string | null;
   field?: string[] | null;
   message: string;
+}
+
+/**
+ * Non-blocking notice from a cart mutation (API 2024-07+). Stock shortfalls arrive here, not as
+ * userErrors: e.g. `MERCHANDISE_NOT_ENOUGH_STOCK` when Shopify added only part of the requested
+ * quantity, or `MERCHANDISE_OUT_OF_STOCK` when it added nothing. `target` is the affected cart
+ * line or merchandise id.
+ */
+export interface CartWarning {
+  code: string;
+  message: string;
+  target: string;
+}
+
+/** A cart returned by a mutation, with the mutation's `warnings` (empty when there were none). */
+export interface ShopifyCartMutationResult extends ShopifyCart {
+  warnings: CartWarning[];
 }
 
 // ─── GraphQL Fragments ─────────────────────────────────────────────────────────
@@ -86,6 +115,8 @@ const CART_FIELDS = /* GraphQL */ `
               name
               value
             }
+            availableForSale
+            quantityAvailable
           }
         }
         cost {
@@ -135,6 +166,11 @@ const CART_CREATE = /* GraphQL */ `
         field
         message
       }
+      warnings {
+        code
+        message
+        target
+      }
     }
   }
 `;
@@ -150,6 +186,11 @@ const CART_LINES_ADD = /* GraphQL */ `
         code
         field
         message
+      }
+      warnings {
+        code
+        message
+        target
       }
     }
   }
@@ -167,6 +208,11 @@ const CART_LINES_UPDATE = /* GraphQL */ `
         field
         message
       }
+      warnings {
+        code
+        message
+        target
+      }
     }
   }
 `;
@@ -182,6 +228,11 @@ const CART_LINES_REMOVE = /* GraphQL */ `
         code
         field
         message
+      }
+      warnings {
+        code
+        message
+        target
       }
     }
   }
@@ -199,6 +250,11 @@ const CART_DISCOUNT_CODES_UPDATE = /* GraphQL */ `
         field
         message
       }
+      warnings {
+        code
+        message
+        target
+      }
     }
   }
 `;
@@ -214,6 +270,11 @@ const CART_BUYER_IDENTITY_UPDATE = /* GraphQL */ `
         code
         field
         message
+      }
+      warnings {
+        code
+        message
+        target
       }
     }
   }
@@ -233,6 +294,7 @@ const GET_CART = /* GraphQL */ `
 interface CartMutationPayload {
   cart: ShopifyCart | null;
   userErrors: CartUserError[];
+  warnings?: CartWarning[] | null;
 }
 
 interface GetCartResponse {
@@ -286,8 +348,13 @@ export class CartGoneError extends ShopifyApiError {
   }
 }
 
-/** Unwraps a cart mutation payload, throwing a readable error on userErrors. */
-function unwrapCartPayload(payload: CartMutationPayload | null | undefined): ShopifyCart {
+/**
+ * Unwraps a cart mutation payload, throwing a readable error on userErrors. Warnings don't throw:
+ * the mutation was applied (possibly partially), so they ride along on the returned cart.
+ */
+function unwrapCartPayload(
+  payload: CartMutationPayload | null | undefined,
+): ShopifyCartMutationResult {
   if (!payload) throw new ShopifyApiError("Shopify returned an empty cart response.");
   const errors = payload.userErrors ?? [];
   if (
@@ -304,8 +371,45 @@ function unwrapCartPayload(payload: CartMutationPayload | null | undefined): Sho
     });
   }
   if (!payload.cart) throw new ShopifyApiError("Shopify did not return a cart.");
-  return payload.cart;
+  return { ...payload.cart, warnings: payload.warnings ?? [] };
 }
+
+const STOCK_WARNING_CODES = new Set(["MERCHANDISE_NOT_ENOUGH_STOCK", "MERCHANDISE_OUT_OF_STOCK"]);
+
+/** True for warnings meaning the requested quantity could not (fully) be put in the bag. */
+export function isStockWarning(warning: CartWarning): boolean {
+  return STOCK_WARNING_CODES.has(warning.code);
+}
+
+const WARNING_FALLBACK_MESSAGES: Record<string, string> = {
+  MERCHANDISE_NOT_ENOUGH_STOCK:
+    "There isn't enough stock for the quantity you chose, so your bag has what is available.",
+  MERCHANDISE_OUT_OF_STOCK: "This piece is out of stock.",
+};
+
+/**
+ * One shopper-facing sentence for a mutation's warnings (Shopify's own wording when present),
+ * or null when there are none.
+ */
+export function cartWarningsMessage(
+  warnings: readonly CartWarning[] | null | undefined,
+): string | null {
+  if (!warnings?.length) return null;
+  const messages = warnings.map(
+    (w) =>
+      w.message?.trim() ||
+      WARNING_FALLBACK_MESSAGES[w.code] ||
+      "Your bag was updated, but Shopify adjusted part of the change.",
+  );
+  return [...new Set(messages)].join(" ");
+}
+
+// Cart writes may contain gated fields (quantityAvailable); a missing scope should null them, not
+// fail an add that Shopify already applied.
+const ADD_STYLE_WRITE: ShopifyFetchOptions = { idempotent: false, allowPartial: true };
+// Mutations that set absolute state (a quantity, the full discount list, the buyer) give the same
+// result if repeated, so they may be retried after a lost response.
+const SET_STYLE_WRITE: ShopifyFetchOptions = { idempotent: true, allowPartial: true };
 
 // ─── API functions ────────────────────────────────────────────────────────────
 
@@ -315,19 +419,22 @@ function unwrapCartPayload(payload: CartMutationPayload | null | undefined): Sho
  * transient outage for an expired cart (and wipe the customer's saved bag).
  */
 export async function getCart(cartId: string): Promise<ShopifyCart | null> {
-  const res = await shopifyFetch<GetCartResponse>(GET_CART, { cartId });
+  const res = await shopifyFetch<GetCartResponse>(GET_CART, { cartId }, { allowPartial: true });
   return res.cart;
 }
 
 /**
  * Creates a new Shopify cart, optionally with initial line items.
+ * Not retried after an ambiguous failure (it could leave an orphan cart behind).
  */
 export async function createCart(
   lines?: { merchandiseId: string; quantity: number }[],
-): Promise<ShopifyCart> {
-  const res = await shopifyFetch<{ cartCreate: CartMutationPayload }>(CART_CREATE, {
-    lines: lines ?? [],
-  });
+): Promise<ShopifyCartMutationResult> {
+  const res = await shopifyFetch<{ cartCreate: CartMutationPayload }>(
+    CART_CREATE,
+    { lines: lines ?? [] },
+    ADD_STYLE_WRITE,
+  );
   const cart = unwrapCartPayload(res.cartCreate);
   persistCartId(cart.id);
   return cart;
@@ -348,41 +455,52 @@ export async function ensureCart(): Promise<ShopifyCart> {
 }
 
 /**
- * Adds line items to a cart.
+ * Adds line items to a cart. Check `warnings` on the result: Shopify may add less than requested
+ * (or nothing) when stock is short. Never retried after a network error, timeout or 5xx because
+ * the add may already have been applied; that failure has code `UNKNOWN_OUTCOME`, so re-read the
+ * cart with `getCart` instead of adding again.
  */
 export async function addCartLines(
   cartId: string,
   lines: { merchandiseId: string; quantity: number }[],
-): Promise<ShopifyCart> {
-  const res = await shopifyFetch<{ cartLinesAdd: CartMutationPayload }>(CART_LINES_ADD, {
-    cartId,
-    lines,
-  });
+): Promise<ShopifyCartMutationResult> {
+  const res = await shopifyFetch<{ cartLinesAdd: CartMutationPayload }>(
+    CART_LINES_ADD,
+    { cartId, lines },
+    ADD_STYLE_WRITE,
+  );
   return unwrapCartPayload(res.cartLinesAdd);
 }
 
 /**
- * Updates existing line item quantities.
+ * Sets line item quantities (absolute values, so a retry is safe). Check `warnings` on the result
+ * for stock shortfalls.
  */
 export async function updateCartLines(
   cartId: string,
   lines: { id: string; quantity: number }[],
-): Promise<ShopifyCart> {
-  const res = await shopifyFetch<{ cartLinesUpdate: CartMutationPayload }>(CART_LINES_UPDATE, {
-    cartId,
-    lines,
-  });
+): Promise<ShopifyCartMutationResult> {
+  const res = await shopifyFetch<{ cartLinesUpdate: CartMutationPayload }>(
+    CART_LINES_UPDATE,
+    { cartId, lines },
+    SET_STYLE_WRITE,
+  );
   return unwrapCartPayload(res.cartLinesUpdate);
 }
 
 /**
- * Removes line items from a cart.
+ * Removes line items from a cart. Not retried after an ambiguous failure: a repeated remove of an
+ * already-removed line comes back as a "line not found" error.
  */
-export async function removeCartLines(cartId: string, lineIds: string[]): Promise<ShopifyCart> {
-  const res = await shopifyFetch<{ cartLinesRemove: CartMutationPayload }>(CART_LINES_REMOVE, {
-    cartId,
-    lineIds,
-  });
+export async function removeCartLines(
+  cartId: string,
+  lineIds: string[],
+): Promise<ShopifyCartMutationResult> {
+  const res = await shopifyFetch<{ cartLinesRemove: CartMutationPayload }>(
+    CART_LINES_REMOVE,
+    { cartId, lineIds },
+    ADD_STYLE_WRITE,
+  );
   return unwrapCartPayload(res.cartLinesRemove);
 }
 
@@ -391,10 +509,14 @@ export async function removeCartLines(cartId: string, lineIds: string[]): Promis
  * (an empty array clears all codes). Codes Shopify can't apply come back
  * with `applicable: false` — callers should surface that to the customer.
  */
-export async function applyDiscountCode(cartId: string, codes: string[]): Promise<ShopifyCart> {
+export async function applyDiscountCode(
+  cartId: string,
+  codes: string[],
+): Promise<ShopifyCartMutationResult> {
   const res = await shopifyFetch<{ cartDiscountCodesUpdate: CartMutationPayload }>(
     CART_DISCOUNT_CODES_UPDATE,
     { cartId, discountCodes: codes },
+    SET_STYLE_WRITE,
   );
   return unwrapCartPayload(res.cartDiscountCodesUpdate);
 }
@@ -406,10 +528,11 @@ export async function applyDiscountCode(cartId: string, codes: string[]): Promis
 export async function updateCartBuyerIdentity(
   cartId: string,
   buyerIdentity: { email?: string; phone?: string; customerAccessToken?: string },
-): Promise<ShopifyCart> {
+): Promise<ShopifyCartMutationResult> {
   const res = await shopifyFetch<{ cartBuyerIdentityUpdate: CartMutationPayload }>(
     CART_BUYER_IDENTITY_UPDATE,
     { cartId, buyerIdentity },
+    SET_STYLE_WRITE,
   );
   return unwrapCartPayload(res.cartBuyerIdentityUpdate);
 }

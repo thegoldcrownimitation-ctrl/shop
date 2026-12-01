@@ -8,13 +8,14 @@ import {
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { Header, Footer } from "@/components/storefront/shell";
 import { CartProvider } from "@/components/storefront/cart-context";
 import { CustomerProvider } from "@/components/storefront/customer-context";
 import { CartDrawer } from "@/components/storefront/cart-drawer";
+import { Toaster } from "@/components/ui/sonner";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 
 function NotFoundComponent() {
@@ -118,6 +119,41 @@ function RootShell({ children }: { children: ReactNode }) {
   );
 }
 
+/**
+ * Client-side navigation doesn't move focus or announce anything by itself. After each page
+ * change (not the first load, and not search/hash-only updates such as sorting) this moves focus
+ * to <main> and announces the new page title, as a full page load would for screen readers.
+ */
+function RouteAnnouncer() {
+  const router = useRouter();
+  const [announcement, setAnnouncement] = useState("");
+
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = router.subscribe("onResolved", (event) => {
+      if (!event.fromLocation || !event.pathChanged) return;
+      clearTimeout(timer);
+      // Give <HeadContent> a moment to write the new document.title.
+      timer = setTimeout(() => {
+        const main = document.getElementById("main-content");
+        if (main && !main.contains(document.activeElement)) main.focus({ preventScroll: true });
+        const heading = main?.querySelector("h1")?.textContent?.trim();
+        setAnnouncement(document.title || heading || "Page loaded");
+      }, 100);
+    });
+    return () => {
+      unsubscribe();
+      clearTimeout(timer);
+    };
+  }, [router]);
+
+  return (
+    <div className="sr-only" aria-live="polite" aria-atomic="true">
+      {announcement}
+    </div>
+  );
+}
+
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
 
@@ -129,11 +165,13 @@ function RootComponent() {
             Skip to content
           </a>
           <Header />
-          <main id="main-content">
+          <main id="main-content" tabIndex={-1}>
             <Outlet />
           </main>
           <Footer />
           <CartDrawer />
+          <RouteAnnouncer />
+          <Toaster position="top-center" />
         </CartProvider>
       </CustomerProvider>
     </QueryClientProvider>

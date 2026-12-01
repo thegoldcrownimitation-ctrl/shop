@@ -6,21 +6,18 @@
  * Zero static dummy products are returned to customers.
  */
 
-import type { Product } from "@/data/store";
+import type { Product, ShopifyCollection } from "@/data/store";
 import {
   fetchAllShopifyProducts,
   fetchProductByHandle,
   fetchCollectionProducts,
+  fetchCollections,
   searchShopifyProducts,
   fetchProductRecommendations,
 } from "@/services/shopify-products";
 import { isShopifyConfigured } from "@/lib/shopify";
 
-export const commerceStatus = {
-  mode: isShopifyConfigured ? ("shopify" as const) : ("demo" as const),
-  checkoutEnabled: isShopifyConfigured,
-} as const;
-
+/** Demo-mode cart line (used only by the demo cart provider when Shopify is not configured). */
 export interface CartItem {
   productId: string;
   variant: string;
@@ -28,13 +25,28 @@ export interface CartItem {
 }
 
 export interface CommerceAdapter {
+  /** Every product. Rejects when the Storefront API fails so the UI can offer a retry. */
   listProducts(): Promise<Product[]>;
+  /**
+   * One product by handle. Resolves `null` only when the store has no such product;
+   * rejects on network/API errors so the UI can tell "not found" from "couldn't load".
+   */
   getProduct(slug: string): Promise<Product | null>;
+  /**
+   * Synchronous look-up of a product this session already loaded (catalogue, collection,
+   * search or recommendations) within the cache window, so the product page can render
+   * at once instead of showing a spinner. Always `null` on the server.
+   */
+  peekProduct(slug: string): Product | null;
   getCollectionProducts(
     handle: string,
   ): Promise<{ products: Product[]; title: string; description: string } | null>;
+  /** Predictive search. Rejects on network/API errors instead of reporting "no results". */
   searchProducts(query: string): Promise<Product[]>;
+  /** Best-effort: failures resolve to []. */
   getProductRecommendations(shopifyId: string): Promise<Product[]>;
+  /** Live collections (for imagery/titles). Resolves to [] when unavailable. */
+  listCollections(): Promise<ShopifyCollection[]>;
 }
 
 // Aliases mapping old or plural handles to live Shopify collection handles
@@ -44,6 +56,44 @@ const ALIASES: Record<string, string> = {
   rings: "ring",
 };
 
+// ─── Products already loaded this session ─────────────────────────────────────
+// Every listing query uses the same ProductCoreFields fragment as productByHandle, so a
+// product seen on /shop, a collection, search or recommendations is already complete.
+// Reusing it (for the same window the Storefront cache uses) saves a round-trip and the
+// full-page spinner when a shopper taps a card. Browser only: server module state is
+// shared between requests and would also cause hydration mismatches.
+
+const SEEN_TTL_MS = 60_000;
+const seen = new Map<string, { at: number; product: Product }>();
+
+function remember<T extends Product[]>(products: T): T {
+  if (typeof window === "undefined") return products;
+  const at = Date.now();
+  for (const product of products) {
+    // The Storefront cache hands back the same objects until it refetches; keep the first
+    // timestamp so a re-read of cached data doesn't extend how long it is trusted.
+    if (seen.get(product.slug)?.product === product) continue;
+    seen.set(product.slug, { at, product });
+  }
+  return products;
+}
+
+function recall(slug: string): Product | null {
+  if (typeof window === "undefined") return null;
+  const hit = seen.get(slug);
+  if (!hit) return null;
+  if (Date.now() - hit.at >= SEEN_TTL_MS) {
+    seen.delete(slug);
+    return null;
+  }
+  return hit.product;
+}
+
+/** Test/maintenance hook: forget products remembered from earlier listings. */
+export function clearCommerceCache(): void {
+  seen.clear();
+}
+
 export const commerce: CommerceAdapter = {
   async listProducts(): Promise<Product[]> {
     if (!isShopifyConfigured) {
@@ -52,17 +102,23 @@ export const commerce: CommerceAdapter = {
 
     // Let failures propagate so the UI can show its error state instead of a misleading
     // "no products found" when the Storefront API is down or misconfigured.
-    return fetchAllShopifyProducts();
+    return remember(await fetchAllShopifyProducts());
   },
 
   async getProduct(slug: string): Promise<Product | null> {
     if (!isShopifyConfigured) return null;
-    try {
-      return await fetchProductByHandle(slug);
-    } catch (err) {
-      console.error(`[commerce] Failed to fetch product '${slug}':`, err);
-      return null;
-    }
+    const known = recall(slug);
+    if (known) return known;
+    // null = Shopify has no product with this handle. Errors (network, timeout, 5xx,
+    // GraphQL) propagate so the product page can offer a retry instead of "not found".
+    const product = await fetchProductByHandle(slug);
+    if (product) remember([product]);
+    return product;
+  },
+
+  peekProduct(slug: string): Product | null {
+    if (!isShopifyConfigured) return null;
+    return recall(slug);
   },
 
   async getCollectionProducts(
@@ -75,6 +131,7 @@ export const commerce: CommerceAdapter = {
       try {
         const col = await fetchCollectionProducts(realHandle);
         if (col && col.products.length > 0) {
+          remember(col.products);
           return col;
         }
       } catch (err) {
@@ -83,7 +140,7 @@ export const commerce: CommerceAdapter = {
 
       // 2. Fetch all products and filter by collection membership, category, or title
       try {
-        const all = await fetchAllShopifyProducts();
+        const all = remember(await fetchAllShopifyProducts());
         const matched = all.filter((p) => {
           if (realHandle === "new-arrivals") return true;
 
@@ -125,28 +182,22 @@ export const commerce: CommerceAdapter = {
   },
 
   async searchProducts(query: string): Promise<Product[]> {
-    if (isShopifyConfigured) {
-      try {
-        const results = await searchShopifyProducts(query);
-        return results;
-      } catch (err) {
-        console.warn("[commerce] Live Shopify search failed:", err);
-      }
-    }
-    return [];
+    if (!isShopifyConfigured) return [];
+    // Errors propagate: an outage must not be reported to the shopper as "no matches".
+    return remember(await searchShopifyProducts(query));
   },
 
   async getProductRecommendations(shopifyId: string): Promise<Product[]> {
     if (isShopifyConfigured) {
       try {
         const recs = await fetchProductRecommendations(shopifyId);
-        if (recs.length > 0) return recs;
+        if (recs.length > 0) return remember(recs);
       } catch (err) {
         console.warn("[commerce] Recommendations failed:", err);
       }
 
       try {
-        const all = await fetchAllShopifyProducts();
+        const all = remember(await fetchAllShopifyProducts());
         return all.filter((p) => p.shopifyId !== shopifyId).slice(0, 4);
       } catch (err) {
         console.warn("[commerce] Recommendation fallback failed:", err);
@@ -154,6 +205,16 @@ export const commerce: CommerceAdapter = {
     }
 
     return [];
+  },
+
+  async listCollections(): Promise<ShopifyCollection[]> {
+    if (!isShopifyConfigured) return [];
+    try {
+      return await fetchCollections();
+    } catch (err) {
+      console.warn("[commerce] Fetching collections failed:", err);
+      return [];
+    }
   },
 };
 

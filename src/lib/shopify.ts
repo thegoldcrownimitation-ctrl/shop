@@ -54,10 +54,98 @@ export class ShopifyApiError extends Error {
   }
 }
 
+/**
+ * Error code for a write whose outcome is unknown: the request may or may not have been applied
+ * by Shopify (network failure, timeout or 5xx after sending a mutation). Callers should re-read
+ * the affected resource (e.g. `getCart`) instead of blindly re-sending the mutation.
+ */
+export const UNKNOWN_OUTCOME = "UNKNOWN_OUTCOME";
+
+/** True when a failed write may still have been applied by Shopify (see `UNKNOWN_OUTCOME`). */
+export function isUnknownOutcomeError(err: unknown): err is ShopifyApiError {
+  return err instanceof ShopifyApiError && err.code === UNKNOWN_OUTCOME;
+}
+
 interface GraphQLErrorItem {
   message: string;
+  path?: (string | number)[];
   extensions?: { code?: string };
 }
+
+export interface ShopifyFetchOptions {
+  /**
+   * Whether the request may be sent again after an ambiguous failure (network error, timeout,
+   * HTTP 5xx), where Shopify may already have applied it. Defaults to `true` for queries and
+   * `false` for mutations (detected from the GraphQL document). Pass `true` only for mutations
+   * that set absolute state (e.g. `cartLinesUpdate` with a quantity), never for ones that add.
+   * HTTP 429 and `THROTTLED` responses are always retried: Shopify did not execute those requests.
+   */
+  idempotent?: boolean;
+  /**
+   * Return `data` when every GraphQL error is a field-level `ACCESS_DENIED` below the root field
+   * (e.g. `quantityAvailable` without the inventory scope) instead of failing the whole request.
+   * The denied fields come back as `null`, so callers must treat them as optional.
+   */
+  allowPartial?: boolean;
+}
+
+/**
+ * Returns the GraphQL operation type of a document ("query" for the `{ ... }` shorthand).
+ * Comments, string literals and fragment definitions are ignored, so a fragment-first document
+ * (`fragment CartFields on Cart { ... } mutation CartLinesAdd { ... }`) is still a mutation.
+ */
+export function getOperationType(document: string): "query" | "mutation" | "subscription" {
+  const source = document
+    .replace(/"""[\s\S]*?"""/g, '""')
+    .replace(/"(?:[^"\\\n]|\\.)*"/g, '""')
+    .replace(/#[^\n\r]*/g, "");
+  let depth = 0;
+  let expectDefinition = true;
+  let found: "query" | "mutation" | "subscription" | undefined;
+  for (const [token] of source.matchAll(/[{}()[\]]|[_A-Za-z][_0-9A-Za-z]*/g)) {
+    if (token === "{" || token === "(" || token === "[") {
+      if (depth === 0 && expectDefinition && token === "{") {
+        found ??= "query"; // anonymous query shorthand
+        expectDefinition = false;
+      }
+      depth++;
+    } else if (token === "}" || token === ")" || token === "]") {
+      depth = Math.max(0, depth - 1);
+      if (depth === 0 && token === "}") expectDefinition = true;
+    } else if (depth === 0 && expectDefinition) {
+      expectDefinition = false;
+      if (token === "mutation") return "mutation";
+      if (token === "subscription") found ??= "subscription";
+      else if (token === "query") found ??= "query";
+    }
+  }
+  return found ?? "query";
+}
+
+/** A field-level ACCESS_DENIED error below the root field: the rest of `data` is still valid. */
+function isNestedAccessDenied(error: GraphQLErrorItem): boolean {
+  return (
+    error.extensions?.code === "ACCESS_DENIED" && Array.isArray(error.path) && error.path.length > 1
+  );
+}
+
+const warnedPartialErrors = new Set<string>();
+
+function warnPartialOnce(errors: GraphQLErrorItem[]): void {
+  for (const e of errors) {
+    const field = e.path?.filter((p) => typeof p === "string").join(".") ?? "";
+    if (warnedPartialErrors.has(field)) continue;
+    warnedPartialErrors.add(field);
+    console.warn(
+      `[shopify] Field '${field}' was denied (${e.message}). Using partial data; ` +
+        "check the Headless storefront's API scopes.",
+    );
+  }
+}
+
+const UNKNOWN_OUTCOME_MESSAGE =
+  "The connection to Shopify was interrupted before your request was confirmed. " +
+  "Please check and try again if needed.";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -92,14 +180,21 @@ function httpErrorMessage(status: number): string {
 
 /**
  * Raw GraphQL fetch.
- * - Retries (with backoff) on network errors, HTTP 429/5xx and `THROTTLED` GraphQL errors.
- * - Throws `ShopifyApiError` on HTTP errors and top-level GraphQL `errors`.
+ * - Retries (with backoff) on HTTP 429 and `THROTTLED` GraphQL errors, which Shopify rejects
+ *   before executing anything.
+ * - Retries network errors, timeouts and HTTP 5xx only for idempotent requests (queries by
+ *   default). A mutation that fails that way may already have been applied, so it is not sent
+ *   again; it throws a `ShopifyApiError` with code `UNKNOWN_OUTCOME` and the caller should
+ *   re-read the resource (see `isUnknownOutcomeError`).
+ * - Throws `ShopifyApiError` on HTTP errors and top-level GraphQL `errors` (unless
+ *   `allowPartial` is set and only nested fields were access-denied).
  * - Mutation `userErrors` are returned in `data` and must be handled by callers
  *   (see `throwOnUserErrors`).
  */
 export async function shopifyFetch<T>(
   query: string,
   variables?: Record<string, unknown>,
+  options: ShopifyFetchOptions = {},
 ): Promise<T> {
   if (!STORE_DOMAIN || STORE_DOMAIN === "your-store.myshopify.com") {
     throw new ShopifyApiError(
@@ -113,6 +208,7 @@ export async function shopifyFetch<T>(
     );
   }
 
+  const idempotent = options.idempotent ?? getOperationType(query) !== "mutation";
   let lastError: ShopifyApiError | undefined;
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -129,10 +225,13 @@ export async function shopifyFetch<T>(
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
     } catch (err) {
+      // The request may have reached Shopify before the connection dropped or timed out.
+      if (!idempotent) {
+        throw new ShopifyApiError(UNKNOWN_OUTCOME_MESSAGE, { code: UNKNOWN_OUTCOME });
+      }
+      const timedOut = (err as { name?: unknown } | null)?.name === "TimeoutError";
       lastError = new ShopifyApiError(
-        err instanceof Error && err.name === "TimeoutError"
-          ? "Shopify request timed out."
-          : "Could not reach Shopify. Check your connection.",
+        timedOut ? "Shopify request timed out." : "Could not reach Shopify. Check your connection.",
         { retryable: true },
       );
       if (attempt < MAX_ATTEMPTS - 1) {
@@ -152,6 +251,13 @@ export async function shopifyFetch<T>(
     }
 
     if (!res.ok) {
+      // A 5xx does not prove Shopify skipped the write; only 429 does.
+      if (res.status >= 500 && !idempotent) {
+        throw new ShopifyApiError(UNKNOWN_OUTCOME_MESSAGE, {
+          status: res.status,
+          code: UNKNOWN_OUTCOME,
+        });
+      }
       const retryable = res.status === 429 || res.status >= 500;
       lastError = new ShopifyApiError(httpErrorMessage(res.status), {
         status: res.status,
@@ -164,7 +270,7 @@ export async function shopifyFetch<T>(
       throw lastError;
     }
 
-    let json: { data?: T; errors?: GraphQLErrorItem[] };
+    let json: { data?: T | null; errors?: GraphQLErrorItem[] };
     try {
       json = (await res.json()) as typeof json;
     } catch {
@@ -172,6 +278,15 @@ export async function shopifyFetch<T>(
     }
 
     if (json.errors?.length) {
+      if (
+        options.allowPartial &&
+        json.data !== undefined &&
+        json.data !== null &&
+        json.errors.every(isNestedAccessDenied)
+      ) {
+        warnPartialOnce(json.errors);
+        return json.data;
+      }
       const throttled = json.errors.some((e) => e.extensions?.code === "THROTTLED");
       const code = json.errors[0]?.extensions?.code;
       lastError = new ShopifyApiError(json.errors.map((e) => e.message).join("; "), {

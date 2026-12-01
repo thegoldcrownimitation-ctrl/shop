@@ -6,7 +6,7 @@
  * own `Product` interface so the rest of the UI needs no changes.
  */
 
-import { shopifyFetch } from "@/lib/shopify";
+import { shopifyFetch, type ShopifyFetchOptions } from "@/lib/shopify";
 import type { Product, ShopifyProductDetail, ShopifyCollection } from "@/data/store";
 
 // ─── Short-lived cache + in-flight de-duplication ─────────────────────────────
@@ -35,8 +35,42 @@ export function clearProductCache(): void {
 
 // ─── GraphQL Fragments ─────────────────────────────────────────────────────────
 
-const PRODUCT_CORE_FIELDS = /* GraphQL */ `
-  fragment ProductCoreFields on Product {
+// Catalogue reads tolerate a token without optional scopes (e.g. inventory): the denied fields
+// (quantityAvailable) come back null instead of taking the whole catalogue down.
+const READ: ShopifyFetchOptions = { allowPartial: true };
+
+/** Variants per product on listing queries (cards). The PDP query pages through all of them. */
+const LISTING_VARIANTS = 50;
+const DETAIL_VARIANTS_PAGE = 250;
+
+const VARIANT_FIELDS = /* GraphQL */ `
+  fragment VariantFields on ProductVariant {
+    id
+    title
+    availableForSale
+    quantityAvailable
+    selectedOptions {
+      name
+      value
+    }
+    price {
+      amount
+      currencyCode
+    }
+    compareAtPrice {
+      amount
+      currencyCode
+    }
+    image {
+      url
+      altText
+    }
+  }
+`;
+
+/** Everything about a product except its variants (whose page size differs per query). */
+const PRODUCT_BASE_FIELDS = /* GraphQL */ `
+  fragment ProductBaseFields on Product {
     id
     title
     handle
@@ -77,37 +111,36 @@ const PRODUCT_CORE_FIELDS = /* GraphQL */ `
         title
       }
     }
-    variants(first: 50) {
-      nodes {
-        id
-        title
-        availableForSale
-        quantityAvailable
-        selectedOptions {
-          name
-          value
-        }
-        price {
-          amount
-          currencyCode
-        }
-        compareAtPrice {
-          amount
-          currencyCode
-        }
-        image {
-          url
-          altText
-        }
-      }
-    }
     options {
       name
-      values
+      optionValues {
+        name
+        swatch {
+          color
+          image {
+            previewImage {
+              url
+            }
+          }
+        }
+      }
     }
     seo {
       title
       description
+    }
+  }
+`;
+
+const PRODUCT_CORE_FIELDS = /* GraphQL */ `
+  ${PRODUCT_BASE_FIELDS}
+  ${VARIANT_FIELDS}
+  fragment ProductCoreFields on Product {
+    ...ProductBaseFields
+    variants(first: ${LISTING_VARIANTS}) {
+      nodes {
+        ...VariantFields
+      }
     }
   }
 `;
@@ -130,10 +163,37 @@ const PRODUCTS_QUERY = /* GraphQL */ `
 `;
 
 const PRODUCT_BY_HANDLE_QUERY = /* GraphQL */ `
-  ${PRODUCT_CORE_FIELDS}
+  ${PRODUCT_BASE_FIELDS}
+  ${VARIANT_FIELDS}
   query GetProductByHandle($handle: String!) {
-    productByHandle(handle: $handle) {
-      ...ProductCoreFields
+    product(handle: $handle) {
+      ...ProductBaseFields
+      variants(first: ${DETAIL_VARIANTS_PAGE}) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          ...VariantFields
+        }
+      }
+    }
+  }
+`;
+
+const PRODUCT_VARIANTS_QUERY = /* GraphQL */ `
+  ${VARIANT_FIELDS}
+  query GetProductVariants($handle: String!, $cursor: String) {
+    product(handle: $handle) {
+      variants(first: ${DETAIL_VARIANTS_PAGE}, after: $cursor) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          ...VariantFields
+        }
+      }
     }
   }
 `;
@@ -202,12 +262,32 @@ const PRODUCT_RECOMMENDATIONS_QUERY = /* GraphQL */ `
 
 // ─── Raw Shopify types ─────────────────────────────────────────────────────────
 
+export interface ShopifyVariantNode {
+  id: string;
+  title: string;
+  availableForSale: boolean;
+  /** null without the inventory scope (partial data) or when inventory isn't tracked. */
+  quantityAvailable: number | null;
+  selectedOptions: { name: string; value: string }[];
+  price: { amount: string; currencyCode: string };
+  compareAtPrice: { amount: string; currencyCode: string } | null;
+  image: { url: string; altText: string | null } | null;
+}
+
+export interface ShopifyOptionValueNode {
+  name: string;
+  swatch?: {
+    color: string | null;
+    image: { previewImage: { url: string } | null } | null;
+  } | null;
+}
+
 export interface ShopifyProductNode {
   id: string;
   title: string;
   handle: string;
   productType: string;
-  tags: string[];
+  tags: string[] | null;
   createdAt: string;
   description: string;
   descriptionHtml: string;
@@ -222,18 +302,11 @@ export interface ShopifyProductNode {
   images: { nodes: { url: string; altText: string | null; width?: number; height?: number }[] };
   collections?: { nodes: { id: string; handle: string; title: string }[] };
   variants: {
-    nodes: {
-      id: string;
-      title: string;
-      availableForSale: boolean;
-      quantityAvailable: number | null;
-      selectedOptions: { name: string; value: string }[];
-      price: { amount: string; currencyCode: string };
-      compareAtPrice: { amount: string; currencyCode: string } | null;
-      image: { url: string; altText: string | null } | null;
-    }[];
+    pageInfo?: { hasNextPage: boolean; endCursor: string | null };
+    nodes: ShopifyVariantNode[];
   };
-  options: { name: string; values: string[] }[];
+  /** `optionValues` replaces the deprecated `values` list (kept optional for old fixtures). */
+  options: { name: string; optionValues?: ShopifyOptionValueNode[]; values?: string[] }[];
   seo: { title: string | null; description: string | null };
 }
 
@@ -245,7 +318,16 @@ interface ProductsQueryResponse {
 }
 
 interface ProductByHandleResponse {
-  productByHandle: ShopifyProductNode | null;
+  product: ShopifyProductNode | null;
+}
+
+interface ProductVariantsResponse {
+  product: {
+    variants: {
+      pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      nodes: ShopifyVariantNode[];
+    };
+  } | null;
 }
 
 interface CollectionQueryResponse {
@@ -277,14 +359,79 @@ interface CollectionsQueryResponse {
 interface PredictiveSearchResponse {
   predictiveSearch: {
     products: ShopifyProductNode[];
-  };
+  } | null;
 }
 
 interface ProductRecommendationsResponse {
-  productRecommendations: ShopifyProductNode[];
+  /** Shopify returns null when it has no recommendations for the product. */
+  productRecommendations: ShopifyProductNode[] | null;
 }
 
 // ─── Mapper ────────────────────────────────────────────────────────────────────
+
+/** Swatch data for one option value (colour hex and/or image), as set in Shopify Admin. */
+export interface ProductOptionSwatch {
+  value: string;
+  color: string | null;
+  image: string | null;
+}
+
+/**
+ * The app's option shape (`{ name, values }`), plus the swatches Shopify returns for them.
+ * `swatches` is extra runtime data until `ShopifyProductDetail.options` declares it.
+ */
+export interface MappedProductOption {
+  name: string;
+  values: string[];
+  swatches: ProductOptionSwatch[];
+}
+
+function mapOptions(
+  options: ShopifyProductNode["options"] | null | undefined,
+): MappedProductOption[] {
+  return (options ?? []).map((o) => {
+    const optionValues: ShopifyOptionValueNode[] =
+      o.optionValues ?? (o.values ?? []).map((name) => ({ name }));
+    return {
+      name: o.name,
+      values: optionValues.map((v) => v.name),
+      swatches: optionValues
+        .filter((v) => v.swatch?.color || v.swatch?.image?.previewImage?.url)
+        .map((v) => ({
+          value: v.name,
+          color: v.swatch?.color ?? null,
+          image: v.swatch?.image?.previewImage?.url ?? null,
+        })),
+    };
+  });
+}
+
+const toAmount = (money: { amount: string } | null | undefined): number =>
+  money ? parseFloat(money.amount) || 0 : 0;
+
+/**
+ * The "was" price to show next to the product's from-price, taken only from a variant that is
+ * actually sold at that from-price. Pairing the product-wide minimum price with the product-wide
+ * minimum compare-at could mix two different variants and claim a saving that doesn't exist.
+ */
+function cardCompareAtPrice(
+  price: number,
+  variants: { price: number; compareAtPrice: number | null }[],
+  productLevelCompareAt: number,
+): number | null {
+  if (variants.length === 0) {
+    return productLevelCompareAt > price ? productLevelCompareAt : null;
+  }
+  let best: number | null = null;
+  for (const v of variants) {
+    if (Math.abs(v.price - price) > 0.005) continue;
+    if (v.compareAtPrice != null && v.compareAtPrice > price) {
+      best = best == null ? v.compareAtPrice : Math.max(best, v.compareAtPrice);
+    }
+  }
+  // If the cheapest variant isn't among the loaded ones, make no sale claim.
+  return best;
+}
 
 /**
  * Normalises a Shopify product node to the app's Product shape.
@@ -307,30 +454,36 @@ export function mapShopifyProduct(node: ShopifyProductNode): Product {
         .replace(/(^-|-$)/g, "")
     : primaryColl;
 
-  const tags = node.tags.map((t) => t.toLowerCase());
+  const tags = (node.tags ?? []).map((t) => t.toLowerCase());
   const festive = tags.some((t) => t.includes("festive") || t.includes("bridal"));
 
-  const price = parseFloat(node.priceRange.minVariantPrice.amount) || 0;
-  const compareAtPrice = parseFloat(node.compareAtPriceRange?.minVariantPrice?.amount) || 0;
+  const price = toAmount(node.priceRange.minVariantPrice);
 
-  const images = node.images.nodes.map((img) => img.url);
+  const images = (node.images?.nodes ?? []).map((img) => img.url);
   const image = images[0] ?? "";
 
-  const variants = node.variants.nodes.map((v) => ({
+  const variantNodes = node.variants?.nodes ?? [];
+  const variants = variantNodes.map((v) => ({
     id: v.id,
     title: v.title,
     availableForSale: v.availableForSale,
     quantityAvailable: v.quantityAvailable ?? null,
     selectedOptions: v.selectedOptions,
-    price: parseFloat(v.price.amount) || 0,
-    compareAtPrice: v.compareAtPrice ? parseFloat(v.compareAtPrice.amount) || 0 : null,
+    price: toAmount(v.price),
+    compareAtPrice: v.compareAtPrice ? toAmount(v.compareAtPrice) : null,
     image: v.image?.url ?? null,
   }));
 
-  const variantTitles =
-    node.variants.nodes.length > 0 ? node.variants.nodes.map((v) => v.title) : ["Default"];
+  const compareAtPrice = cardCompareAtPrice(
+    price,
+    variants,
+    toAmount(node.compareAtPriceRange?.minVariantPrice),
+  );
+
+  const variantTitles = variantNodes.length > 0 ? variantNodes.map((v) => v.title) : ["Default"];
 
   // Build full detail object
+  const options: MappedProductOption[] = mapOptions(node.options);
   const detail: ShopifyProductDetail = {
     shopifyId: node.id,
     description: node.description,
@@ -338,10 +491,10 @@ export function mapShopifyProduct(node: ShopifyProductNode): Product {
     availableForSale: node.availableForSale,
     images,
     variants,
-    options: node.options,
+    options,
     currencyCode: node.priceRange.minVariantPrice.currencyCode,
-    compareAtPrice: compareAtPrice > price ? compareAtPrice : null,
-    maxPrice: parseFloat(node.priceRange.maxVariantPrice.amount) || 0,
+    compareAtPrice,
+    maxPrice: toAmount(node.priceRange.maxVariantPrice),
   };
 
   return {
@@ -352,7 +505,7 @@ export function mapShopifyProduct(node: ShopifyProductNode): Product {
     category,
     collections: collHandles,
     price,
-    compareAtPrice: compareAtPrice > price ? compareAtPrice : null,
+    compareAtPrice,
     image,
     date: node.createdAt.split("T")[0] ?? node.createdAt,
     variants: variantTitles,
@@ -377,9 +530,11 @@ async function loadAllShopifyProducts(): Promise<Product[]> {
   let hasNextPage = true;
 
   while (hasNextPage) {
-    const res: ProductsQueryResponse = await shopifyFetch<ProductsQueryResponse>(PRODUCTS_QUERY, {
-      cursor,
-    });
+    const res: ProductsQueryResponse = await shopifyFetch<ProductsQueryResponse>(
+      PRODUCTS_QUERY,
+      { cursor },
+      READ,
+    );
     const nodes: ShopifyProductNode[] = res.products.nodes;
     const pi: ProductsQueryResponse["products"]["pageInfo"] = res.products.pageInfo;
     allProducts.push(...nodes.map(mapShopifyProduct));
@@ -391,15 +546,33 @@ async function loadAllShopifyProducts(): Promise<Product[]> {
 }
 
 /**
- * Fetches a single product by its handle (slug).
+ * Fetches a single product by its handle (slug), with every variant (paged, not capped).
  */
 export function fetchProductByHandle(handle: string): Promise<Product | null> {
   return memo(`product:${handle}`, async () => {
-    const response = await shopifyFetch<ProductByHandleResponse>(PRODUCT_BY_HANDLE_QUERY, {
-      handle,
-    });
-    if (!response.productByHandle) return null;
-    return mapShopifyProduct(response.productByHandle);
+    const response = await shopifyFetch<ProductByHandleResponse>(
+      PRODUCT_BY_HANDLE_QUERY,
+      { handle },
+      READ,
+    );
+    const node = response.product;
+    if (!node) return null;
+
+    const variants = [...(node.variants?.nodes ?? [])];
+    let pageInfo = node.variants?.pageInfo;
+    while (pageInfo?.hasNextPage && pageInfo.endCursor) {
+      const more: ProductVariantsResponse = await shopifyFetch<ProductVariantsResponse>(
+        PRODUCT_VARIANTS_QUERY,
+        { handle, cursor: pageInfo.endCursor },
+        READ,
+      );
+      const page = more.product?.variants;
+      if (!page) break;
+      variants.push(...page.nodes);
+      pageInfo = page.pageInfo;
+    }
+
+    return mapShopifyProduct({ ...node, variants: { nodes: variants } });
   });
 }
 
@@ -424,6 +597,7 @@ async function loadCollectionProducts(
     const colRes: CollectionQueryResponse = await shopifyFetch<CollectionQueryResponse>(
       COLLECTION_QUERY,
       { handle, cursor },
+      READ,
     );
     if (!colRes.collection) return null;
 
@@ -451,7 +625,11 @@ async function loadCollectionProducts(
  */
 export function fetchCollections(): Promise<ShopifyCollection[]> {
   return memo("collections", async () => {
-    const response = await shopifyFetch<CollectionsQueryResponse>(COLLECTIONS_QUERY);
+    const response = await shopifyFetch<CollectionsQueryResponse>(
+      COLLECTIONS_QUERY,
+      undefined,
+      READ,
+    );
     return (response.collections?.nodes ?? [])
       .filter((c) => c.handle !== "frontpage")
       .map((c) => ({
@@ -470,8 +648,12 @@ export function fetchCollections(): Promise<ShopifyCollection[]> {
  */
 export async function searchShopifyProducts(query: string): Promise<Product[]> {
   if (!query.trim()) return [];
-  const response = await shopifyFetch<PredictiveSearchResponse>(PREDICTIVE_SEARCH_QUERY, { query });
-  return response.predictiveSearch.products.map(mapShopifyProduct);
+  const response = await shopifyFetch<PredictiveSearchResponse>(
+    PREDICTIVE_SEARCH_QUERY,
+    { query },
+    READ,
+  );
+  return (response.predictiveSearch?.products ?? []).map(mapShopifyProduct);
 }
 
 /**
@@ -481,6 +663,7 @@ export async function fetchProductRecommendations(productId: string): Promise<Pr
   const response = await shopifyFetch<ProductRecommendationsResponse>(
     PRODUCT_RECOMMENDATIONS_QUERY,
     { productId },
+    READ,
   );
-  return response.productRecommendations.map(mapShopifyProduct);
+  return (response.productRecommendations ?? []).map(mapShopifyProduct);
 }

@@ -1,5 +1,5 @@
-import { useEffect } from "react";
-import { Link } from "@tanstack/react-router";
+import { useEffect, useId, useRef } from "react";
+import { Link, useRouterState } from "@tanstack/react-router";
 import {
   X,
   Minus,
@@ -12,38 +12,101 @@ import {
   Sparkles,
   Loader2,
   Lock,
+  AlertCircle,
+  Info,
 } from "lucide-react";
-import { useCart } from "./cart-context";
+import { useCart, type CartLineItem } from "./cart-context";
 import { Button } from "@/components/ui/button";
-import { money } from "@/data/store";
+import { money, shipping } from "@/data/store";
 
-const FREE_SHIPPING_THRESHOLD = 1999;
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[tabindex]:not([tabindex="-1"])',
+].join(",");
+
+const MESSAGE_STYLE = { margin: "12px 24px 0" } as const;
+
+/**
+ * Cart actions report their own failures (inline and as a toast) before rejecting; this only
+ * keeps the rejection from surfacing as an unhandled promise.
+ */
+function settle(action: Promise<unknown>): void {
+  action.catch(() => {});
+}
 
 export function CartDrawer() {
   const {
     lines,
     count,
     subtotal,
+    discountTotal,
+    discountedSubtotal,
+    total,
+    status,
     isDrawerOpen,
     closeDrawer,
     updateItem,
     removeItem,
     openCheckout,
+    reloadCart,
     loading,
+    error,
+    notice,
     isCheckingOut,
     checkoutError,
   } = useCart();
 
-  // Close on Escape key press
+  const titleId = useId();
+  const dialogRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  // Escape closes; Tab and Shift+Tab stay inside the open dialog. Listening on the document also
+  // catches focus that fell to <body> (e.g. after the focused line was removed).
   useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && isDrawerOpen) {
+    if (!isDrawerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
         closeDrawer();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) {
+        event.preventDefault();
+        dialog.focus();
+        return;
+      }
+      const active = document.activeElement;
+      const outside = !dialog.contains(active);
+      if (event.shiftKey && (active === first || active === dialog || outside)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || outside)) {
+        event.preventDefault();
+        first.focus();
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [isDrawerOpen, closeDrawer]);
+
+  // Move focus into the dialog when it opens, and give it back to whatever opened it on close.
+  useEffect(() => {
+    if (!isDrawerOpen) return;
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    (closeButtonRef.current ?? dialogRef.current)?.focus();
+    return () => {
+      if (trigger && trigger !== document.body && trigger.isConnected) trigger.focus();
+    };
+  }, [isDrawerOpen]);
 
   // Lock body scroll when drawer is open
   useEffect(() => {
@@ -57,83 +120,155 @@ export function CartDrawer() {
     };
   }, [isDrawerOpen]);
 
-  const currencyCode = lines[0]?.currencyCode || "INR";
-  const freeShippingProgress = Math.min(
-    100,
-    Math.round((subtotal / FREE_SHIPPING_THRESHOLD) * 100),
-  );
-  const amountNeeded = Math.max(0, FREE_SHIPPING_THRESHOLD - subtotal);
+  // Close when the page changes underneath (browser Back/Forward or any other navigation).
+  const locationHref = useRouterState({ select: (state) => state.location.href });
+  const lastHrefRef = useRef(locationHref);
+  useEffect(() => {
+    if (lastHrefRef.current === locationHref) return;
+    lastHrefRef.current = locationHref;
+    closeDrawer();
+  }, [locationHref, closeDrawer]);
 
   if (!isDrawerOpen) {
     return null;
   }
 
+  const currencyCode = lines[0]?.currencyCode || "INR";
+  const hasLines = lines.length > 0;
+  const isRestoring = !hasLines && (status === "unknown" || status === "restoring");
+  const restoreFailed = !hasLines && status === "error";
+  const busy = loading || isCheckingOut;
+
+  // Free-delivery meter: measured on the discounted merchandise amount, hidden on an empty bag.
+  const threshold = shipping.freeShippingThreshold;
+  const meter =
+    hasLines && threshold !== null && threshold > 0
+      ? {
+          progress: Math.min(100, Math.round((discountedSubtotal / threshold) * 100)),
+          amountNeeded: Math.max(0, Math.round((threshold - discountedSubtotal) * 100) / 100),
+        }
+      : null;
+
+  const changeQuantity = (line: CartLineItem, quantity: number) => {
+    if (line.lineId) settle(updateItem(line.lineId, quantity));
+  };
+  const remove = (line: CartLineItem) => {
+    if (line.lineId) settle(removeItem(line.lineId));
+  };
+
   return (
-    <div className="cart-drawer-overlay open" onClick={closeDrawer} aria-hidden="false">
+    <div className="cart-drawer-overlay open" onClick={closeDrawer} role="presentation">
       <aside
-        className={`cart-drawer ${isDrawerOpen ? "open" : ""}`}
+        ref={dialogRef}
+        className="cart-drawer open"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="Shopping Bag"
+        aria-labelledby={titleId}
+        tabIndex={-1}
       >
         {/* Drawer Header */}
         <div className="cart-drawer-header">
           <div className="cart-drawer-title">
-            <ShoppingBag size={20} className="text-primary" />
-            <h2>Shopping Bag</h2>
-            {count > 0 && <span className="cart-drawer-count">({count})</span>}
+            <ShoppingBag size={20} className="text-primary" aria-hidden="true" />
+            <h2 id={titleId}>Shopping Bag</h2>
+            {count > 0 && (
+              <span className="cart-drawer-count">
+                ({count}
+                <span className="sr-only"> {count === 1 ? "item" : "items"}</span>)
+              </span>
+            )}
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             className="cart-drawer-close"
             onClick={closeDrawer}
             aria-label="Close bag"
           >
-            <X size={20} />
+            <X size={20} aria-hidden="true" />
           </button>
         </div>
 
+        {/* Announces quantity and subtotal changes to screen readers. */}
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {status === "ready" && hasLines
+            ? `${count} ${count === 1 ? "item" : "items"} in your bag. Subtotal ${money(subtotal, currencyCode)}.`
+            : ""}
+        </p>
+
         {/* Free Shipping Meter */}
-        <div className="cart-drawer-shipping-meter">
-          <div className="shipping-meter-text">
-            {amountNeeded > 0 ? (
-              <>
-                <Truck size={14} className="text-primary" />
-                <span>
-                  Add <strong>{money(amountNeeded, currencyCode)}</strong> more for{" "}
-                  <span className="text-primary font-semibold">FREE Express Delivery</span>
-                </span>
-              </>
-            ) : (
-              <>
-                <Sparkles size={14} className="text-primary" />
-                <span className="text-primary font-semibold">
-                  You've unlocked FREE Express Delivery!
-                </span>
-              </>
-            )}
+        {meter && (
+          <div className="cart-drawer-shipping-meter">
+            <div className="shipping-meter-text">
+              {meter.amountNeeded > 0 ? (
+                <>
+                  <Truck size={14} className="text-primary" aria-hidden="true" />
+                  <span>
+                    Add <strong>{money(meter.amountNeeded, currencyCode)}</strong> more for{" "}
+                    <span className="text-primary font-semibold">{shipping.freeShippingLabel}</span>
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Sparkles size={14} className="text-primary" aria-hidden="true" />
+                  <span className="text-primary font-semibold">
+                    You've unlocked {shipping.freeShippingLabel}!
+                  </span>
+                </>
+              )}
+            </div>
+            <div className="shipping-meter-bar" aria-hidden="true">
+              <div className="shipping-meter-fill" style={{ width: `${meter.progress}%` }} />
+            </div>
           </div>
-          <div className="shipping-meter-bar">
-            <div className="shipping-meter-fill" style={{ width: `${freeShippingProgress}%` }} />
+        )}
+
+        {/* Problems and notices stay visible even when the bag ends up empty. */}
+        {error && (
+          <div className="cart-error" role="alert" style={MESSAGE_STYLE}>
+            <AlertCircle size={16} aria-hidden="true" />
+            <span>{error}</span>
           </div>
-        </div>
+        )}
+        {checkoutError && (
+          <div className="cart-error" role="alert" style={MESSAGE_STYLE}>
+            <AlertCircle size={16} aria-hidden="true" />
+            <span>{checkoutError}</span>
+          </div>
+        )}
+        {notice && (
+          <div className="cart-error" role="status" style={MESSAGE_STYLE}>
+            <Info size={16} aria-hidden="true" />
+            <span>{notice}</span>
+          </div>
+        )}
 
         {/* Drawer Items */}
-        {lines.length === 0 ? (
+        {isRestoring ? (
+          <div className="cart-drawer-empty" aria-busy="true">
+            <Loader2 size={32} className="animate-spin text-muted-foreground" aria-hidden="true" />
+            <p>Loading your bag…</p>
+          </div>
+        ) : restoreFailed ? (
           <div className="cart-drawer-empty">
             <div className="empty-icon-wrapper">
-              <ShoppingBag size={48} className="text-muted-foreground" />
+              <ShoppingBag size={48} className="text-muted-foreground" aria-hidden="true" />
+            </div>
+            <h3>We couldn't load your bag</h3>
+            <p>Your items are still saved. Check your connection and try again.</p>
+            <Button className="w-full mt-4" onClick={() => settle(reloadCart())}>
+              Try again
+            </Button>
+          </div>
+        ) : !hasLines ? (
+          <div className="cart-drawer-empty">
+            <div className="empty-icon-wrapper">
+              <ShoppingBag size={48} className="text-muted-foreground" aria-hidden="true" />
             </div>
             <h3>Your bag is currently empty</h3>
             <p>Explore our handcrafted imitation jewellery pieces designed to make you shine.</p>
-            <Button
-              className="w-full mt-4"
-              onClick={() => {
-                closeDrawer();
-              }}
-              asChild
-            >
+            <Button className="w-full mt-4" onClick={closeDrawer} asChild>
               <Link to="/shop">Explore Jewellery Collection</Link>
             </Button>
           </div>
@@ -146,11 +281,13 @@ export function CartDrawer() {
                   params={{ slug: line.handle }}
                   onClick={closeDrawer}
                   className="drawer-item-img-link"
+                  tabIndex={-1}
+                  aria-hidden="true"
                 >
                   {line.image ? (
                     <img
                       src={line.image}
-                      alt={line.productTitle}
+                      alt=""
                       width={80}
                       height={100}
                       className="drawer-item-img"
@@ -176,11 +313,12 @@ export function CartDrawer() {
 
                   <div className="drawer-item-price-row">
                     <span className="drawer-item-price">
-                      {money(line.price * line.quantity, line.currencyCode)}
+                      {money(line.lineTotal, line.currencyCode)}
                     </span>
-                    {line.compareAtPrice && line.compareAtPrice > line.price && (
+                    {line.lineCompareAtTotal !== null && (
                       <span className="drawer-item-compare">
-                        {money(line.compareAtPrice * line.quantity, line.currencyCode)}
+                        <span className="sr-only">Was </span>
+                        {money(line.lineCompareAtTotal, line.currencyCode)}
                       </span>
                     )}
                   </div>
@@ -190,32 +328,35 @@ export function CartDrawer() {
                       <button
                         type="button"
                         className="qty-btn"
-                        aria-label="Decrease quantity"
-                        disabled={loading || isCheckingOut || line.quantity <= 1}
-                        onClick={() => line.lineId && updateItem(line.lineId, line.quantity - 1)}
+                        aria-label={`Decrease quantity of ${line.productTitle}`}
+                        disabled={busy || line.quantity <= 1}
+                        onClick={() => changeQuantity(line, line.quantity - 1)}
                       >
-                        <Minus size={12} />
+                        <Minus size={12} aria-hidden="true" />
                       </button>
-                      <span className="qty-value">{line.quantity}</span>
+                      <span className="qty-value">
+                        <span className="sr-only">Quantity </span>
+                        {line.quantity}
+                      </span>
                       <button
                         type="button"
                         className="qty-btn"
-                        aria-label="Increase quantity"
-                        disabled={loading || isCheckingOut || line.quantity >= 99}
-                        onClick={() => line.lineId && updateItem(line.lineId, line.quantity + 1)}
+                        aria-label={`Increase quantity of ${line.productTitle}`}
+                        disabled={busy || line.quantity >= line.maxQuantity}
+                        onClick={() => changeQuantity(line, line.quantity + 1)}
                       >
-                        <Plus size={12} />
+                        <Plus size={12} aria-hidden="true" />
                       </button>
                     </div>
 
                     <button
                       type="button"
                       className="drawer-item-remove"
-                      aria-label="Remove item"
-                      disabled={loading || isCheckingOut}
-                      onClick={() => line.lineId && removeItem(line.lineId)}
+                      aria-label={`Remove ${line.productTitle} from bag`}
+                      disabled={busy}
+                      onClick={() => remove(line)}
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={14} aria-hidden="true" />
                     </button>
                   </div>
                 </div>
@@ -225,43 +366,47 @@ export function CartDrawer() {
         )}
 
         {/* Drawer Footer */}
-        {count > 0 && (
+        {hasLines && (
           <div className="cart-drawer-footer">
             <div className="drawer-subtotal-row">
               <span className="drawer-subtotal-label">Subtotal</span>
-              <span className="drawer-subtotal-value">{money(subtotal, currencyCode)}</span>
-            </div>
-            <p className="drawer-tax-note">Taxes and delivery calculated at checkout.</p>
-
-            {checkoutError && (
-              <div
-                style={{
-                  padding: "0.5rem 0.75rem",
-                  borderRadius: 6,
-                  background: "hsl(var(--destructive) / 0.1)",
-                  border: "1px solid hsl(var(--destructive) / 0.3)",
-                  color: "hsl(var(--destructive))",
-                  fontSize: "0.8rem",
-                  marginBottom: "0.75rem",
-                }}
+              <span
+                className={discountTotal > 0 ? "drawer-subtotal-label" : "drawer-subtotal-value"}
               >
-                {checkoutError}
-              </div>
+                {money(subtotal, currencyCode)}
+              </span>
+            </div>
+            {discountTotal > 0 && (
+              <>
+                <div className="drawer-subtotal-row">
+                  <span className="drawer-subtotal-label">Discounts</span>
+                  <span className="drawer-subtotal-label">
+                    −{money(discountTotal, currencyCode)}
+                  </span>
+                </div>
+                <div className="drawer-subtotal-row">
+                  <span className="drawer-subtotal-label">Total</span>
+                  <span className="drawer-subtotal-value">{money(total, currencyCode)}</span>
+                </div>
+              </>
             )}
+            <p className="drawer-tax-note">Taxes and delivery calculated at checkout.</p>
 
             <div className="drawer-action-buttons">
               <Button
                 className="drawer-checkout-btn w-full"
-                onClick={openCheckout}
-                disabled={loading || isCheckingOut || count === 0}
+                onClick={() => settle(openCheckout())}
+                disabled={busy || count === 0}
               >
                 {isCheckingOut ? (
                   <span style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem" }}>
-                    <Loader2 size={16} className="animate-spin" /> Connecting to Secure Checkout...
+                    <Loader2 size={16} className="animate-spin" aria-hidden="true" /> Connecting to
+                    Secure Checkout...
                   </span>
                 ) : (
                   <span style={{ display: "inline-flex", alignItems: "center", gap: "0.5rem" }}>
-                    <Lock size={15} /> Proceed to Checkout <ArrowRight size={16} />
+                    <Lock size={15} aria-hidden="true" /> Proceed to Checkout{" "}
+                    <ArrowRight size={16} aria-hidden="true" />
                   </span>
                 )}
               </Button>
@@ -288,16 +433,16 @@ export function CartDrawer() {
                   justifyContent: "center",
                   gap: "0.4rem",
                   fontSize: "0.78rem",
-                  color: "hsl(var(--muted-foreground))",
+                  color: "var(--muted-foreground)",
                 }}
               >
-                <ShieldCheck size={14} className="text-primary" />
+                <ShieldCheck size={14} className="text-primary" aria-hidden="true" />
                 <span>Secure checkout powered by Shopify</span>
               </div>
               <div
                 style={{
                   fontSize: "0.72rem",
-                  color: "hsl(var(--muted-foreground) / 0.8)",
+                  color: "color-mix(in oklab, var(--muted-foreground) 80%, transparent)",
                   marginTop: "0.25rem",
                   letterSpacing: "0.02em",
                 }}

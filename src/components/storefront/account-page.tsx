@@ -839,7 +839,7 @@ export function AccountPage() {
                       key={addr.id}
                       className="address-card p-5 border rounded-lg bg-card relative flex flex-col justify-between"
                       style={{
-                        borderLeft: addr.isDefault ? "4px solid hsl(var(--primary))" : undefined,
+                        borderLeft: addr.isDefault ? "4px solid var(--primary)" : undefined,
                       }}
                     >
                       <div>

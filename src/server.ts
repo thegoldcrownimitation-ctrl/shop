@@ -9,8 +9,12 @@ import {
   handleAuthLogout,
   handleCustomerGraphQLProxy,
   handleAuthStatus,
+  authRouteErrorResponse,
 } from "./server/shopify-auth";
 import { handleCustomerResetPassword } from "./server/shopify-reset-password";
+
+/** Upper bound for outbound Shopify calls, so a stalled upstream can't hold a request open. */
+const UPSTREAM_TIMEOUT_MS = 10_000;
 
 function getStoreDomain(): string {
   return (
@@ -104,6 +108,7 @@ async function handleRequest(request: Request, env: unknown, ctx: unknown): Prom
           Accept: request.headers.get("accept") || "*/*",
         },
         redirect: "manual",
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
 
       const location = shopifyRes.headers.get("location");
@@ -127,6 +132,7 @@ async function handleRequest(request: Request, env: unknown, ctx: unknown): Prom
         return Response.redirect(location, 302);
       }
     } catch (err) {
+      // Includes the timeout above: fall back to the home page instead of a platform 504.
       console.error("[server] Failed to proxy Shopify email tracking URL:", err);
     }
     return Response.redirect(new URL("/", url.origin).toString(), 302);
@@ -176,13 +182,8 @@ async function handleRequest(request: Request, env: unknown, ctx: unknown): Prom
           return handleAuthStatus();
       }
     } catch (authError) {
-      console.error("[server] Auth route handler exception:", authError);
-      return new Response(
-        JSON.stringify({
-          error: authError instanceof Error ? authError.message : "Internal auth error",
-        }),
-        { status: 500, headers: { "Content-Type": "application/json" } },
-      );
+      // Never echo the raw message (e.g. SESSION_SECRET misconfiguration) to the browser.
+      return authRouteErrorResponse(request, authError);
     }
   }
 

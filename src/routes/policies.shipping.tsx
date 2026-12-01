@@ -6,7 +6,7 @@ export const Route = createFileRoute("/policies/shipping")({
   head: () =>
     pageHead(
       `${contentTitles["shipping"]} | The Gold Crown`,
-      "Shipping information for The Gold Crown imitation jewellery, Ahmedabad. Pre-launch information and verified contact links.",
+      "Shipping information for The Gold Crown: delivery areas, timelines, rates and free-delivery offers.",
       "/policies/shipping",
     ),
 });

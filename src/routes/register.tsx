@@ -74,7 +74,7 @@ export function RegisterPage() {
           <h1 style={{ fontSize: "1.75rem", fontWeight: 700, margin: "0 0 0.5rem" }}>
             Create an Account
           </h1>
-          <p style={{ color: "hsl(var(--muted-foreground))", fontSize: "0.95rem", margin: 0 }}>
+          <p style={{ color: "var(--muted-foreground)", fontSize: "0.95rem", margin: 0 }}>
             Join The Gold Crown community for early access to festive collections and seamless
             checkout.
           </p>
@@ -83,14 +83,14 @@ export function RegisterPage() {
         {/* Benefits list */}
         <div
           style={{
-            background: "hsl(var(--surface-sunken))",
+            background: "var(--secondary)",
             borderRadius: 8,
             padding: "1rem 1.25rem",
             marginBottom: "1.75rem",
             fontSize: "0.85rem",
           }}
         >
-          <div style={{ fontWeight: 600, marginBottom: "0.5rem", color: "hsl(var(--foreground))" }}>
+          <div style={{ fontWeight: 600, marginBottom: "0.5rem", color: "var(--foreground)" }}>
             Member Benefits:
           </div>
           <ul
@@ -125,8 +125,8 @@ export function RegisterPage() {
               style={{
                 padding: "0.75rem",
                 borderRadius: 6,
-                background: "hsl(var(--destructive) / 0.1)",
-                color: "hsl(var(--destructive))",
+                background: "color-mix(in oklab, var(--destructive) 10%, transparent)",
+                color: "var(--destructive)",
                 fontSize: "0.85rem",
               }}
             >
@@ -249,16 +249,16 @@ export function RegisterPage() {
           style={{
             marginTop: "1.75rem",
             paddingTop: "1.25rem",
-            borderTop: "1px solid hsl(var(--border))",
+            borderTop: "1px solid var(--border)",
             textAlign: "center",
             fontSize: "0.9rem",
-            color: "hsl(var(--muted-foreground))",
+            color: "var(--muted-foreground)",
           }}
         >
           Already have an account?{" "}
           <Link
             to="/login"
-            style={{ color: "hsl(var(--primary))", fontWeight: 600, textDecoration: "underline" }}
+            style={{ color: "var(--primary)", fontWeight: 600, textDecoration: "underline" }}
           >
             Sign In
           </Link>

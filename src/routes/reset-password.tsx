@@ -101,7 +101,7 @@ export function ResetPasswordPage() {
 
   const strengthLabel = useMemo(() => {
     if (!newPassword) return null;
-    if (passwordScore <= 2) return { text: "Weak", color: "hsl(var(--destructive))", percent: 33 };
+    if (passwordScore <= 2) return { text: "Weak", color: "var(--destructive)", percent: 33 };
     if (passwordScore <= 4) return { text: "Good", color: "hsl(38 92% 50%)", percent: 66 };
     return { text: "Strong", color: "hsl(142 71% 45%)", percent: 100 };
   }, [newPassword, passwordScore]);
@@ -172,7 +172,7 @@ export function ResetPasswordPage() {
           </h1>
           <p
             style={{
-              color: "hsl(var(--muted-foreground))",
+              color: "var(--muted-foreground)",
               fontSize: "0.95rem",
               lineHeight: 1.5,
               margin: "0 0 1.75rem",
@@ -221,8 +221,8 @@ export function ResetPasswordPage() {
               width: 64,
               height: 64,
               borderRadius: "50%",
-              background: "hsl(var(--destructive) / 0.12)",
-              color: "hsl(var(--destructive))",
+              background: "color-mix(in oklab, var(--destructive) 12%, transparent)",
+              color: "var(--destructive)",
               marginBottom: "1.25rem",
             }}
           >
@@ -234,7 +234,7 @@ export function ResetPasswordPage() {
           </h1>
           <p
             style={{
-              color: "hsl(var(--muted-foreground))",
+              color: "var(--muted-foreground)",
               fontSize: "0.95rem",
               lineHeight: 1.5,
               margin: "0 0 1.75rem",
@@ -281,8 +281,8 @@ export function ResetPasswordPage() {
               width: 52,
               height: 52,
               borderRadius: "50%",
-              background: "hsl(var(--primary) / 0.1)",
-              color: "hsl(var(--primary))",
+              background: "color-mix(in oklab, var(--primary) 10%, transparent)",
+              color: "var(--primary)",
               marginBottom: "0.75rem",
             }}
           >
@@ -294,7 +294,7 @@ export function ResetPasswordPage() {
               fontWeight: 600,
               letterSpacing: "0.1em",
               textTransform: "uppercase",
-              color: "hsl(var(--primary))",
+              color: "var(--primary)",
               marginBottom: "0.25rem",
             }}
           >
@@ -303,7 +303,7 @@ export function ResetPasswordPage() {
           <h1 style={{ fontSize: "1.75rem", fontWeight: 700, margin: "0 0 0.4rem" }}>
             Reset Your Password
           </h1>
-          <p style={{ color: "hsl(var(--muted-foreground))", fontSize: "0.95rem", margin: 0 }}>
+          <p style={{ color: "var(--muted-foreground)", fontSize: "0.95rem", margin: 0 }}>
             Enter your new password below to secure your account.
           </p>
         </div>
@@ -314,9 +314,9 @@ export function ResetPasswordPage() {
             style={{
               padding: "0.85rem 1rem",
               borderRadius: 8,
-              background: "hsl(var(--destructive) / 0.1)",
-              border: "1px solid hsl(var(--destructive) / 0.3)",
-              color: "hsl(var(--destructive))",
+              background: "color-mix(in oklab, var(--destructive) 10%, transparent)",
+              border: "1px solid color-mix(in oklab, var(--destructive) 30%, transparent)",
+              color: "var(--destructive)",
               fontSize: "0.88rem",
               marginBottom: "1.25rem",
               display: "flex",
@@ -370,7 +370,7 @@ export function ResetPasswordPage() {
                   background: "transparent",
                   border: "none",
                   cursor: "pointer",
-                  color: "hsl(var(--muted-foreground))",
+                  color: "var(--muted-foreground)",
                   display: "flex",
                   alignItems: "center",
                   padding: "4px",
@@ -391,7 +391,7 @@ export function ResetPasswordPage() {
                     marginBottom: "0.25rem",
                   }}
                 >
-                  <span style={{ color: "hsl(var(--muted-foreground))" }}>Password Strength</span>
+                  <span style={{ color: "var(--muted-foreground)" }}>Password Strength</span>
                   <span style={{ color: strengthLabel.color, fontWeight: 600 }}>
                     {strengthLabel.text}
                   </span>
@@ -400,7 +400,7 @@ export function ResetPasswordPage() {
                   style={{
                     height: 4,
                     width: "100%",
-                    background: "hsl(var(--border))",
+                    background: "var(--border)",
                     borderRadius: 2,
                     overflow: "hidden",
                   }}
@@ -455,7 +455,7 @@ export function ResetPasswordPage() {
                   background: "transparent",
                   border: "none",
                   cursor: "pointer",
-                  color: "hsl(var(--muted-foreground))",
+                  color: "var(--muted-foreground)",
                   display: "flex",
                   alignItems: "center",
                   padding: "4px",
@@ -474,7 +474,7 @@ export function ResetPasswordPage() {
                   gap: "0.35rem",
                   marginTop: "0.4rem",
                   fontSize: "0.78rem",
-                  color: passwordChecks.matches ? "hsl(142 71% 45%)" : "hsl(var(--destructive))",
+                  color: passwordChecks.matches ? "hsl(142 71% 45%)" : "var(--destructive)",
                 }}
               >
                 {passwordChecks.matches ? (
@@ -495,9 +495,9 @@ export function ResetPasswordPage() {
             style={{
               padding: "0.75rem 0.85rem",
               borderRadius: 6,
-              background: "hsl(var(--muted) / 0.4)",
+              background: "color-mix(in oklab, var(--muted) 40%, transparent)",
               fontSize: "0.78rem",
-              color: "hsl(var(--muted-foreground))",
+              color: "var(--muted-foreground)",
               display: "flex",
               flexDirection: "column",
               gap: "0.35rem",
@@ -551,7 +551,7 @@ export function ResetPasswordPage() {
           style={{
             marginTop: "1.75rem",
             paddingTop: "1.25rem",
-            borderTop: "1px solid hsl(var(--border))",
+            borderTop: "1px solid var(--border)",
             textAlign: "center",
           }}
         >

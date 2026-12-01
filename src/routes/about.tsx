@@ -6,7 +6,7 @@ export const Route = createFileRoute("/about")({
   head: () =>
     pageHead(
       `${contentTitles["about"]} | The Gold Crown`,
-      "About information for The Gold Crown imitation jewellery, Ahmedabad. Pre-launch information and verified contact links.",
+      "The story behind The Gold Crown — curated imitation jewellery from Chandkheda, Ahmedabad, for everyday elegance and festive moments.",
       "/about",
     ),
 });

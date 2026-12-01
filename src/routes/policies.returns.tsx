@@ -6,7 +6,7 @@ export const Route = createFileRoute("/policies/returns")({
   head: () =>
     pageHead(
       `${contentTitles["returns"]} | The Gold Crown`,
-      "Returns information for The Gold Crown imitation jewellery, Ahmedabad. Pre-launch information and verified contact links.",
+      "Returns and exchanges at The Gold Crown: eligibility, timelines and how to start a return.",
       "/policies/returns",
     ),
 });

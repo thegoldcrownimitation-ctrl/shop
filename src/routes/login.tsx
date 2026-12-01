@@ -98,7 +98,7 @@ export function LoginPage() {
             {mode === "login" ? "Sign In" : "Reset Your Password"}
           </h1>
           {mode === "recover" && (
-            <p style={{ color: "hsl(var(--muted-foreground))", fontSize: "0.95rem", margin: 0 }}>
+            <p style={{ color: "var(--muted-foreground)", fontSize: "0.95rem", margin: 0 }}>
               Enter your registered email address and Shopify will send you a password recovery
               link.
             </p>
@@ -110,9 +110,9 @@ export function LoginPage() {
             style={{
               padding: "0.85rem 1rem",
               borderRadius: 8,
-              background: "hsl(var(--destructive) / 0.1)",
-              border: "1px solid hsl(var(--destructive) / 0.3)",
-              color: "hsl(var(--destructive))",
+              background: "color-mix(in oklab, var(--destructive) 10%, transparent)",
+              border: "1px solid color-mix(in oklab, var(--destructive) 30%, transparent)",
+              color: "var(--destructive)",
               fontSize: "0.9rem",
               marginBottom: "1.25rem",
               display: "flex",
@@ -133,9 +133,9 @@ export function LoginPage() {
                 style={{
                   padding: "1.25rem",
                   borderRadius: 8,
-                  background: "hsl(var(--primary) / 0.1)",
-                  border: "1px solid hsl(var(--primary) / 0.3)",
-                  color: "hsl(var(--foreground))",
+                  background: "color-mix(in oklab, var(--primary) 10%, transparent)",
+                  border: "1px solid color-mix(in oklab, var(--primary) 30%, transparent)",
+                  color: "var(--foreground)",
                   fontSize: "0.95rem",
                   marginBottom: "1.5rem",
                   textAlign: "center",
@@ -145,9 +145,7 @@ export function LoginPage() {
                 <div style={{ fontWeight: 600, marginBottom: "0.35rem" }}>
                   Password Reset Email Sent
                 </div>
-                <p
-                  style={{ fontSize: "0.85rem", color: "hsl(var(--muted-foreground))", margin: 0 }}
-                >
+                <p style={{ fontSize: "0.85rem", color: "var(--muted-foreground)", margin: 0 }}>
                   If an account exists for <strong>{recoverEmail}</strong>, you will receive an
                   official Shopify password reset link in your inbox shortly.
                 </p>
@@ -162,8 +160,8 @@ export function LoginPage() {
                     style={{
                       padding: "0.75rem",
                       borderRadius: 6,
-                      background: "hsl(var(--destructive) / 0.1)",
-                      color: "hsl(var(--destructive))",
+                      background: "color-mix(in oklab, var(--destructive) 10%, transparent)",
+                      color: "var(--destructive)",
                       fontSize: "0.85rem",
                     }}
                   >
@@ -226,8 +224,8 @@ export function LoginPage() {
                   style={{
                     padding: "0.75rem",
                     borderRadius: 6,
-                    background: "hsl(var(--destructive) / 0.1)",
-                    color: "hsl(var(--destructive))",
+                    background: "color-mix(in oklab, var(--destructive) 10%, transparent)",
+                    color: "var(--destructive)",
                     fontSize: "0.85rem",
                   }}
                 >
@@ -280,7 +278,7 @@ export function LoginPage() {
                     style={{
                       background: "none",
                       border: "none",
-                      color: "hsl(var(--primary))",
+                      color: "var(--primary)",
                       fontSize: "0.82rem",
                       fontWeight: 600,
                       cursor: "pointer",
@@ -318,7 +316,7 @@ export function LoginPage() {
                   style={{
                     background: "none",
                     border: "none",
-                    color: "hsl(var(--primary))",
+                    color: "var(--primary)",
                     fontSize: "0.85rem",
                     fontWeight: 500,
                     cursor: "pointer",
@@ -335,17 +333,17 @@ export function LoginPage() {
               style={{
                 marginTop: "1.75rem",
                 paddingTop: "1.25rem",
-                borderTop: "1px solid hsl(var(--border))",
+                borderTop: "1px solid var(--border)",
                 textAlign: "center",
                 fontSize: "0.9rem",
-                color: "hsl(var(--muted-foreground))",
+                color: "var(--muted-foreground)",
               }}
             >
               New to The Gold Crown?{" "}
               <Link
                 to="/register"
                 style={{
-                  color: "hsl(var(--primary))",
+                  color: "var(--primary)",
                   fontWeight: 600,
                   textDecoration: "underline",
                 }}

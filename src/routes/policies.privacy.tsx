@@ -6,7 +6,7 @@ export const Route = createFileRoute("/policies/privacy")({
   head: () =>
     pageHead(
       `${contentTitles["privacy"]} | The Gold Crown`,
-      "Privacy information for The Gold Crown imitation jewellery, Ahmedabad. Pre-launch information and verified contact links.",
+      "How The Gold Crown collects, uses and protects your personal information when you shop with us.",
       "/policies/privacy",
     ),
 });

@@ -1,6 +1,12 @@
 import { Link } from "@tanstack/react-router";
-import { Instagram, ArrowUpRight, Mail, MapPin, Phone } from "lucide-react";
+import { Instagram, ArrowUpRight, MapPin, MessageCircle } from "lucide-react";
 import { brand } from "@/data/store";
+
+// Derived from brand.instagram so the handle is edited in one place (src/data/store.ts).
+const instagramUser = brand.instagram.replace(/\/+$/, "").split("/").pop() ?? "";
+const instagramHandle = `@${instagramUser}`;
+// ig.me opens a direct-message thread with the account in the Instagram app/web.
+const instagramDm = `https://ig.me/m/${instagramUser}`;
 import { isShopifyConfigured } from "@/lib/shopify";
 
 export type ContentKind =
@@ -35,7 +41,7 @@ const faqs = [
   ],
   [
     "How do I enquire about a piece?",
-    "Message us on Instagram @thegoldcrownimitation or use our contact page. We're happy to help with any questions.",
+    `Message us on Instagram ${instagramHandle} or use our contact page. We're happy to help with any questions.`,
   ],
   [
     "What are your shipping and return policies?",
@@ -64,11 +70,15 @@ const faqs = [
 export function ContentPage({ kind }: { kind: ContentKind }) {
   return (
     <div className="page-width content-page">
-      <div className="breadcrumb">
-        <Link to="/">Home</Link>
-        <span>/</span>
-        <span>{contentTitles[kind]}</span>
-      </div>
+      <nav className="breadcrumb" aria-label="Breadcrumb">
+        <ol>
+          <li>
+            <Link to="/">Home</Link>
+          </li>
+          <li aria-hidden="true">/</li>
+          <li aria-current="page">{contentTitles[kind]}</li>
+        </ol>
+      </nav>
       <p className="eyebrow text-primary">THE GOLD CROWN</p>
       <h1>{contentTitles[kind]}</h1>
       {kind === "about" ? (
@@ -107,7 +117,7 @@ export function ContentPage({ kind }: { kind: ContentKind }) {
             rel="noreferrer"
           >
             <Instagram size={20} />
-            @thegoldcrownimitation
+            {instagramHandle}
             <ArrowUpRight size={17} />
           </a>
           <div className="contact-details">
@@ -119,12 +129,15 @@ export function ContentPage({ kind }: { kind: ContentKind }) {
               </div>
             </div>
             <div className="contact-detail-item">
-              <Mail size={18} />
+              <MessageCircle size={18} />
               <div>
-                <h3>Email us</h3>
+                <h3>Message us</h3>
                 <p>
-                  Message us on Instagram for the fastest response, or use the contact form on our
-                  social profiles.
+                  The quickest way to reach us is an Instagram direct message —{" "}
+                  <a className="underline" href={instagramDm} target="_blank" rel="noreferrer">
+                    send us a DM
+                  </a>
+                  . We usually reply the same day.
                 </p>
               </div>
             </div>
@@ -181,7 +194,10 @@ function Policy({ kind }: { kind: "shipping" | "returns" | "privacy" | "terms" }
           <h2>Questions?</h2>
           <p>
             If you have any questions about your order, please{" "}
-            <Link to="/contact" className="underline">contact us</Link>.
+            <Link to="/contact" className="underline">
+              contact us
+            </Link>
+            .
           </p>
         </>
       ) : kind === "returns" ? (
@@ -195,19 +211,24 @@ function Policy({ kind }: { kind: "shipping" | "returns" | "privacy" | "terms" }
           <h2>How to request a return</h2>
           <p>
             Contact us via Instagram or our{" "}
-            <Link to="/contact" className="underline">contact page</Link> with your order number
-            and a description of the issue. We will guide you through the return process.
+            <Link to="/contact" className="underline">
+              contact page
+            </Link>{" "}
+            with your order number and a description of the issue. We will guide you through the
+            return process.
           </p>
           <h2>Non-returnable items</h2>
           <p>
-            For hygiene reasons, certain jewellery items (particularly earrings) may not be
-            eligible for return unless damaged or faulty. Contact us to confirm before returning.
+            For hygiene reasons, certain jewellery items (particularly earrings) may not be eligible
+            for return unless damaged or faulty. Contact us to confirm before returning.
           </p>
           <h2>Questions?</h2>
           <p>
             Visit our{" "}
-            <Link to="/contact" className="underline">contact page</Link> for available contact
-            channels.
+            <Link to="/contact" className="underline">
+              contact page
+            </Link>{" "}
+            for available contact channels.
           </p>
         </>
       ) : kind === "privacy" ? (
@@ -226,8 +247,8 @@ function Policy({ kind }: { kind: "shipping" | "returns" | "privacy" | "terms" }
           </p>
           <h2>Cookies &amp; analytics</h2>
           <p>
-            This website may use cookies to improve your browsing experience. By using our site,
-            you consent to the use of cookies in accordance with this policy.
+            This website may use cookies to improve your browsing experience. By using our site, you
+            consent to the use of cookies in accordance with this policy.
           </p>
           <h2>Third-party services</h2>
           <p>
@@ -237,21 +258,26 @@ function Policy({ kind }: { kind: "shipping" | "returns" | "privacy" | "terms" }
           <h2>Your rights</h2>
           <p>
             You have the right to access, correct or delete your personal data. Please{" "}
-            <Link to="/contact" className="underline">contact us</Link> to exercise these rights.
+            <Link to="/contact" className="underline">
+              contact us
+            </Link>{" "}
+            to exercise these rights.
           </p>
           <h2>Questions?</h2>
           <p>
             Visit our{" "}
-            <Link to="/contact" className="underline">contact page</Link> or contact us through
-            Instagram.
+            <Link to="/contact" className="underline">
+              contact page
+            </Link>{" "}
+            or contact us through Instagram.
           </p>
         </>
       ) : (
         <>
           <h2>Use of this website</h2>
           <p>
-            By using The Gold Crown website, you agree to these terms. This site is operated by
-            The Gold Crown imitation jewellery, based in Chandkheda, Ahmedabad, Gujarat, India.
+            By using The Gold Crown website, you agree to these terms. This site is operated by The
+            Gold Crown imitation jewellery, based in Chandkheda, Ahmedabad, Gujarat, India.
           </p>
           <h2>Products &amp; pricing</h2>
           <p>
@@ -267,14 +293,16 @@ function Policy({ kind }: { kind: "shipping" | "returns" | "privacy" | "terms" }
           </p>
           <h2>Intellectual property</h2>
           <p>
-            All content on this website — including images, text and brand elements — is owned
-            by The Gold Crown and may not be reproduced without permission.
+            All content on this website — including images, text and brand elements — is owned by
+            The Gold Crown and may not be reproduced without permission.
           </p>
           <h2>Questions?</h2>
           <p>
             Visit our{" "}
-            <Link to="/contact" className="underline">contact page</Link> for available contact
-            channels.
+            <Link to="/contact" className="underline">
+              contact page
+            </Link>{" "}
+            for available contact channels.
           </p>
         </>
       )}

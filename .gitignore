@@ -20,10 +20,12 @@ dist-ssr
 .wrangler/
 .dev.vars
 
-# Local environment — contains Shopify API secrets, never commit
-.env
-.env.local
-.env.*.local
+# Local environment — contains Shopify API secrets, never commit.
+# Ignore every .env variant (e.g. .env.production pulled from Vercel) except the template.
+.env*
+!.env.example
+coverage/
+.claude/settings.local.json
 
 # Editor directories and files
 .vscode/*

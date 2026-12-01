@@ -1,8 +1,7 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRight, Heart, Sparkles } from "lucide-react";
+import { ArrowUpRight, Heart } from "lucide-react";
 import { type Product, money } from "@/data/store";
 import { useWishlist } from "@/hooks/use-wishlist";
-import { isShopifyConfigured } from "@/lib/shopify";
 
 export function ProductCard({ product }: { product: Product }) {
   const { toggle, isWishlisted } = useWishlist();
@@ -11,6 +10,8 @@ export function ProductCard({ product }: { product: Product }) {
   const compareAtPrice = product.detail?.compareAtPrice;
   const isOnSale = compareAtPrice && compareAtPrice > product.price;
   const isAvailable = product.availableForSale !== false;
+  // product.price is the cheapest variant; say so when other variants cost more.
+  const hasPriceRange = (product.detail?.maxPrice ?? 0) > product.price;
 
   const displayCategory =
     product.category && product.category !== "uncategorised"
@@ -19,7 +20,11 @@ export function ProductCard({ product }: { product: Product }) {
 
   return (
     <article className="product-card group relative flex flex-col justify-between">
-      <Link to="/products/$slug" params={{ slug: product.slug }} className="product-photo block relative overflow-hidden rounded-md bg-secondary/30">
+      <Link
+        to="/products/$slug"
+        params={{ slug: product.slug }}
+        className="product-photo block relative overflow-hidden rounded-md bg-secondary/30"
+      >
         <img
           src={product.image}
           alt={product.name}
@@ -28,12 +33,8 @@ export function ProductCard({ product }: { product: Product }) {
           loading="lazy"
           className="w-full aspect-[4/5] object-cover transition-transform duration-500 group-hover:scale-105"
         />
-        {isOnSale && (
-          <span className="product-tag sale-tag">SALE</span>
-        )}
-        {!isAvailable && (
-          <span className="product-tag sold-tag">OUT OF STOCK</span>
-        )}
+        {isOnSale && <span className="product-tag sale-tag">SALE</span>}
+        {!isAvailable && <span className="product-tag sold-tag">OUT OF STOCK</span>}
         <span className="product-arrow">
           <ArrowUpRight size={18} />
         </span>
@@ -50,6 +51,7 @@ export function ProductCard({ product }: { product: Product }) {
         </Link>
         <div className="product-price-row mt-1 flex items-baseline gap-2">
           <span className="product-price text-sm sm:text-base font-semibold text-primary">
+            {hasPriceRange && <span className="text-xs font-normal">From </span>}
             {money(product.price, currencyCode)}
           </span>
           {isOnSale && compareAtPrice && (
@@ -62,7 +64,9 @@ export function ProductCard({ product }: { product: Product }) {
 
       <button
         className={`wishlist-btn ${wished ? "wished" : ""}`}
-        aria-label={wished ? `Remove ${product.name} from wishlist` : `Add ${product.name} to wishlist`}
+        aria-label={
+          wished ? `Remove ${product.name} from wishlist` : `Add ${product.name} to wishlist`
+        }
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();

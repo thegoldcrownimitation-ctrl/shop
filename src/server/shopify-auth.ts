@@ -278,6 +278,44 @@ function redirectUriFor(request: Request): string {
   return env("SHOPIFY_CUSTOMER_ACCOUNT_REDIRECT_URI") || `${getOrigin(request)}/api/auth/callback`;
 }
 
+/** Marks a login request that was already bounced to the canonical host once (loop guard). */
+const CANONICAL_HOP_PARAM = "gc_canonical";
+
+/**
+ * The state cookie is host-only, so it must be set on the same host that will receive the
+ * OAuth callback. When SHOPIFY_CUSTOMER_ACCOUNT_REDIRECT_URI points at another host (for
+ * example `www.` while the shopper is on the apex domain or a preview URL), first send the
+ * browser to the same login path on the callback's host. The target comes from server
+ * configuration only, so this cannot be abused as an open redirect.
+ */
+function canonicalLoginRedirect(request: Request): Response | null {
+  const configured = env("SHOPIFY_CUSTOMER_ACCOUNT_REDIRECT_URI");
+  if (!configured) return null;
+
+  let target: URL;
+  let current: URL;
+  try {
+    target = new URL(configured);
+    current = new URL(getOrigin(request));
+  } catch {
+    return null;
+  }
+  if (target.host.toLowerCase() === current.host.toLowerCase()) return null;
+
+  const url = new URL(request.url);
+  if (url.searchParams.has(CANONICAL_HOP_PARAM)) {
+    // Something (usually an edge redirect) sent the browser back here; don't loop forever.
+    console.error(
+      `[shopify-auth] Sign-in started on ${current.host} but the callback is on ${target.host}; check SHOPIFY_CUSTOMER_ACCOUNT_REDIRECT_URI and host redirects.`,
+    );
+    return null;
+  }
+
+  const next = new URL(`${url.pathname}${url.search}`, target.origin);
+  next.searchParams.set(CANONICAL_HOP_PARAM, "1");
+  return redirect(next.toString());
+}
+
 async function postToken(params: URLSearchParams): Promise<Response> {
   const { openid } = await getDiscoveryConfig();
   const headers: Record<string, string> = {
@@ -334,6 +372,9 @@ export async function handleAuthLogin(request: Request, _isRegister = false): Pr
     console.error("[shopify-auth] SHOPIFY_CUSTOMER_ACCOUNT_CLIENT_ID is not configured.");
     return redirect(`/login?error=${encodeURIComponent("customer_accounts_not_configured")}`);
   }
+
+  const canonical = canonicalLoginRedirect(request);
+  if (canonical) return canonical;
 
   let openid: OpenIdConfig;
   try {
@@ -483,6 +524,11 @@ interface AccessTokenResult {
   accessToken: string | null;
   /** Set-Cookie value to send back (refreshed session, or a clearing cookie when the session is dead). */
   setCookie?: string;
+  /**
+   * True when the session is still valid but could not be refreshed right now (Shopify 5xx,
+   * timeout, network error). Callers must report "try again", not "signed out".
+   */
+  transient?: boolean;
 }
 
 // Refresh tokens rotate; serialise concurrent refreshes of the same session so a second
@@ -509,7 +555,7 @@ async function refreshSession(session: CustomerSessionPayload): Promise<AccessTo
         console.warn("[shopify-auth] Token refresh failed:", res.status);
         // 400/401 = refresh token revoked/expired → drop the session. 5xx = transient → keep it.
         return res.status >= 500
-          ? { accessToken: null }
+          ? { accessToken: null, transient: true }
           : { accessToken: null, setCookie: clearCookie(SESSION_COOKIE) };
       }
       const data = (await res.json()) as TokenResponse;
@@ -530,8 +576,9 @@ async function refreshSession(session: CustomerSessionPayload): Promise<AccessTo
         }),
       };
     } catch (err) {
+      // Timeouts, network and discovery failures: keep the cookie, the session may recover.
       console.error("[shopify-auth] Error refreshing token:", err);
-      return { accessToken: null };
+      return { accessToken: null, transient: true };
     } finally {
       // Keep the result around briefly so near-simultaneous callers reuse it.
       setTimeout(() => inflightRefresh.delete(refreshToken), 5_000);
@@ -710,7 +757,7 @@ export function normalizeCustomer(rawCustomer: any) {
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
 export async function handleAuthSession(request: Request): Promise<Response> {
-  const { accessToken, setCookie } = await getOrRefreshAccessToken(request);
+  const { accessToken, setCookie, transient } = await getOrRefreshAccessToken(request);
 
   const headers = new Headers();
   if (setCookie) headers.append("Set-Cookie", setCookie);
@@ -719,7 +766,16 @@ export async function handleAuthSession(request: Request): Promise<Response> {
   const unauthenticated = () =>
     json({ authenticated: false, customer: null, ...base }, { status: 200, headers });
 
-  if (!accessToken) return unauthenticated();
+  if (!accessToken) {
+    if (transient) {
+      // The cookie is still valid; only the refresh failed. Don't render the customer as signed out.
+      return json(
+        { authenticated: true, customer: null, error: "session_refresh_unavailable", ...base },
+        { status: 503, headers },
+      );
+    }
+    return unauthenticated();
+  }
 
   try {
     const { customerAccount } = await getDiscoveryConfig();
@@ -781,23 +837,37 @@ export async function handleAuthLogout(request: Request): Promise<Response> {
     return json({ error: "Cross-origin request rejected" }, { status: 403 });
   }
 
-  const idToken = readSession(request)?.idToken;
-  const { openid } = await getDiscoveryConfig();
-
-  const postLogoutRedirectUri =
-    env("SHOPIFY_CUSTOMER_ACCOUNT_LOGOUT_REDIRECT_URI") || `${getOrigin(request)}/`;
-  const logoutUrl = new URL(openid.end_session_endpoint);
-  if (idToken) logoutUrl.searchParams.set("id_token_hint", idToken);
-  logoutUrl.searchParams.set("post_logout_redirect_uri", postLogoutRedirectUri);
-
+  // Clear the cookies first: whatever happens upstream, this browser must end up signed out.
   const headers = new Headers();
   headers.append("Set-Cookie", clearCookie(SESSION_COOKIE));
   headers.append("Set-Cookie", clearCookie(STATE_COOKIE));
 
-  if (request.headers.get("accept")?.includes("application/json")) {
-    return json({ success: true, logoutUrl: logoutUrl.toString() }, { status: 200, headers });
+  const postLogoutRedirectUri =
+    env("SHOPIFY_CUSTOMER_ACCOUNT_LOGOUT_REDIRECT_URI") || `${getOrigin(request)}/`;
+
+  // Shopify's end-session endpoint needs id_token_hint. Without one (cookie expired, secret
+  // rotated) or when discovery fails, skip it and send the customer straight back to the store.
+  let logoutUrl = postLogoutRedirectUri;
+  const idToken = readSession(request)?.idToken;
+  if (idToken) {
+    try {
+      const { openid } = await getDiscoveryConfig();
+      const endSession = new URL(openid.end_session_endpoint);
+      endSession.searchParams.set("id_token_hint", idToken);
+      endSession.searchParams.set("post_logout_redirect_uri", postLogoutRedirectUri);
+      logoutUrl = endSession.toString();
+    } catch (err) {
+      console.error(
+        "[shopify-auth] Discovery failed during logout; cleared the local session only:",
+        err,
+      );
+    }
   }
-  return redirect(logoutUrl.toString(), headers);
+
+  if (request.headers.get("accept")?.includes("application/json")) {
+    return json({ success: true, logoutUrl }, { status: 200, headers });
+  }
+  return redirect(logoutUrl, headers);
 }
 
 export async function handleCustomerGraphQLProxy(request: Request): Promise<Response> {
@@ -808,11 +878,17 @@ export async function handleCustomerGraphQLProxy(request: Request): Promise<Resp
     return json({ errors: [{ message: "Cross-origin request rejected" }] }, { status: 403 });
   }
 
-  const { accessToken, setCookie } = await getOrRefreshAccessToken(request);
+  const { accessToken, setCookie, transient } = await getOrRefreshAccessToken(request);
   const headers = new Headers();
   if (setCookie) headers.append("Set-Cookie", setCookie);
 
   if (!accessToken) {
+    if (transient) {
+      return json(
+        { errors: [{ message: "Shopify is temporarily unavailable. Please try again." }] },
+        { status: 503, headers },
+      );
+    }
     return json(
       { errors: [{ message: "Unauthorized. Please log in." }] },
       { status: 401, headers },
@@ -854,6 +930,26 @@ export async function handleCustomerGraphQLProxy(request: Request): Promise<Resp
     console.error("[shopify-auth] Customer GraphQL proxy error:", err);
     return json({ errors: [{ message: "Shopify is unreachable" }] }, { status: 502, headers });
   }
+}
+
+/** Auth routes that the browser opens as a top-level page, so an error must land on /login. */
+const NAVIGATION_AUTH_PATHS = new Set([
+  "/api/auth/login",
+  "/api/auth/register",
+  "/api/auth/callback",
+]);
+
+/**
+ * Response for an unexpected exception in an /api/auth/* handler. Details stay in the server
+ * log; the customer gets a friendly /login error page (navigations) or a generic JSON code.
+ */
+export function authRouteErrorResponse(request: Request, error: unknown): Response {
+  console.error("[shopify-auth] Auth route handler exception:", error);
+  const { pathname } = new URL(request.url);
+  if (request.method === "GET" && NAVIGATION_AUTH_PATHS.has(pathname)) {
+    return loginError("login_failed");
+  }
+  return json({ error: "internal_error" }, { status: 500 });
 }
 
 export function handleAuthStatus(): Response {

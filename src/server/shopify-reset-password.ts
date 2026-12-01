@@ -15,35 +15,52 @@ import crypto from "node:crypto";
 import { API_VERSION } from "../lib/shopify";
 
 // ─── Environment Configuration ───────────────────────────────────────────────
+// Read lazily (not at module load) so configuration changes and tests see current values.
 
-const STORE_DOMAIN = (
-  process.env["SHOPIFY_STOREFRONT_DOMAIN"] ||
-  process.env["VITE_SHOPIFY_STORE_DOMAIN"] ||
-  "thegoldcrownimitation.myshopify.com"
-)
-  .replace(/^['"]|['"]$/g, "")
-  .trim();
+function env(name: string): string {
+  return (process.env[name] ?? "").replace(/^['"]|['"]$/g, "").trim();
+}
 
-const STOREFRONT_TOKEN = (
-  process.env["SHOPIFY_STOREFRONT_ACCESS_TOKEN"] ||
-  process.env["VITE_SHOPIFY_STOREFRONT_TOKEN"] ||
-  ""
-)
-  .replace(/^['"]|['"]$/g, "")
-  .trim();
+const storeDomain = () =>
+  env("SHOPIFY_STOREFRONT_DOMAIN") ||
+  env("VITE_SHOPIFY_STORE_DOMAIN") ||
+  "thegoldcrownimitation.myshopify.com";
 
-const SHOPIFY_ENDPOINT = `https://${STORE_DOMAIN}/api/${API_VERSION}/graphql.json`;
+/** Public Storefront token (also bundled into the browser). */
+const publicStorefrontToken = () =>
+  env("SHOPIFY_STOREFRONT_ACCESS_TOKEN") || env("VITE_SHOPIFY_STOREFRONT_TOKEN");
+
+/**
+ * Server-only private Storefront token. Shopify recommends it for server-side calls together
+ * with Shopify-Storefront-Buyer-IP, so each buyer gets their own throttling/bot-protection
+ * bucket instead of sharing the hosting platform's egress IPs. Never expose it with VITE_.
+ */
+const privateStorefrontToken = () => env("SHOPIFY_STOREFRONT_PRIVATE_TOKEN");
+
+const shopifyEndpoint = () => `https://${storeDomain()}/api/${API_VERSION}/graphql.json`;
+
+const UPSTREAM_TIMEOUT_MS = 10_000;
 
 // Allowed domains for customer reset URLs (SSRF protection)
-const ALLOWED_RESET_DOMAINS = new Set([
-  STORE_DOMAIN.toLowerCase(),
+const STATIC_RESET_DOMAINS = [
   "thegoldcrownimitation.myshopify.com",
   "thegoldcrownjewellery.com",
   "www.thegoldcrownjewellery.com",
   "shopify.com",
-]);
+];
+
+function isAllowedResetHost(host: string): boolean {
+  return (
+    host === storeDomain().toLowerCase() ||
+    STATIC_RESET_DOMAINS.includes(host) ||
+    host.endsWith(".myshopify.com")
+  );
+}
 
 // ─── In-Memory Rate Limiting ──────────────────────────────────────────────────
+// Best-effort and per instance (serverless instances don't share memory); Shopify's own
+// throttling and the high-entropy reset token are the primary controls. There is no
+// module-scope timer: expired entries are pruned lazily, which works on every runtime.
 
 interface RateLimitRecord {
   count: number;
@@ -53,22 +70,30 @@ interface RateLimitRecord {
 const rateLimitMap = new Map<string, RateLimitRecord>();
 const RATE_LIMIT_WINDOW_MS = 60 * 1000; // 1 minute
 const MAX_REQUESTS_PER_WINDOW = 10;
+const RATE_LIMIT_PRUNE_INTERVAL_MS = 5 * 60 * 1000;
+const RATE_LIMIT_MAX_KEYS = 10_000;
+let lastRateLimitPrune = 0;
 
-// Periodic cleanup of expired rate limit entries
-setInterval(
-  () => {
-    const now = Date.now();
-    for (const [key, record] of rateLimitMap.entries()) {
-      if (now > record.resetAt) {
-        rateLimitMap.delete(key);
-      }
-    }
-  },
-  5 * 60 * 1000,
-).unref();
+function pruneRateLimits(now: number): void {
+  if (
+    now - lastRateLimitPrune < RATE_LIMIT_PRUNE_INTERVAL_MS &&
+    rateLimitMap.size < RATE_LIMIT_MAX_KEYS
+  )
+    return;
+  lastRateLimitPrune = now;
+  for (const [key, record] of rateLimitMap) {
+    if (now > record.resetAt) rateLimitMap.delete(key);
+  }
+  // Still too many live keys (e.g. a flood of distinct IPs): drop the oldest to bound memory.
+  for (const key of rateLimitMap.keys()) {
+    if (rateLimitMap.size < RATE_LIMIT_MAX_KEYS) break;
+    rateLimitMap.delete(key);
+  }
+}
 
 function checkRateLimit(ip: string): boolean {
   const now = Date.now();
+  pruneRateLimits(now);
   const record = rateLimitMap.get(ip);
 
   if (!record || now > record.resetAt) {
@@ -84,12 +109,28 @@ function checkRateLimit(ip: string): boolean {
   return true;
 }
 
-function getClientIp(request: Request): string {
-  const forwardedFor = request.headers.get("x-forwarded-for");
-  if (forwardedFor) {
-    return forwardedFor.split(",")[0]?.trim() || "127.0.0.1";
-  }
-  return request.headers.get("x-real-ip") || "127.0.0.1";
+const firstHop = (value: string | null) => value?.split(",")[0]?.trim() || "";
+const lastHop = (value: string | null) =>
+  value
+    ?.split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .pop() || "";
+
+/**
+ * Best-effort client address, preferring headers the hosting edge sets itself so a client
+ * can't rotate them to dodge the limiter. Vercel overwrites X-Forwarded-For and sets
+ * X-Vercel-Forwarded-For; Cloudflare sets CF-Connecting-IP. Elsewhere the last
+ * X-Forwarded-For hop (added by the nearest proxy) is used, never the client-supplied first.
+ */
+export function getClientIp(request: Request): string | null {
+  const h = request.headers;
+  const ip = process.env["VERCEL"]
+    ? firstHop(h.get("x-vercel-forwarded-for")) || firstHop(h.get("x-forwarded-for"))
+    : firstHop(h.get("cf-connecting-ip")) ||
+      firstHop(h.get("x-real-ip")) ||
+      lastHop(h.get("x-forwarded-for"));
+  return ip || null;
 }
 
 // ─── Reset URL Validation & Normalization ─────────────────────────────────────
@@ -118,9 +159,7 @@ export function validateAndNormalizeResetUrl(rawUrl: string): {
   const host = parsed.hostname.toLowerCase();
 
   // Check domain against allowed whitelist or .myshopify.com wildcard
-  const isAllowedHost = ALLOWED_RESET_DOMAINS.has(host) || host.endsWith(".myshopify.com");
-
-  if (!isAllowedHost) {
+  if (!isAllowedResetHost(host)) {
     return { valid: false, error: "Invalid reset URL domain." };
   }
 
@@ -131,7 +170,7 @@ export function validateAndNormalizeResetUrl(rawUrl: string): {
 
   // Normalize host to canonical myshopify store domain if pointing to custom domain
   // (Shopify Storefront API reliably validates resetUrl when using the myshopify domain)
-  const canonicalHost = host.endsWith(".myshopify.com") ? host : STORE_DOMAIN;
+  const canonicalHost = host.endsWith(".myshopify.com") ? host : storeDomain();
   const normalizedUrl = `https://${canonicalHost}${parsed.pathname}${parsed.search}`;
 
   return { valid: true, normalizedUrl };
@@ -201,7 +240,7 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
 
   // 2. Rate Limiting Check
   const clientIp = getClientIp(request);
-  if (!checkRateLimit(clientIp)) {
+  if (!checkRateLimit(clientIp ?? "unknown")) {
     return new Response(
       JSON.stringify({
         ok: false,
@@ -276,7 +315,9 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
   }
 
   // 6. Verify Storefront Token Configuration
-  if (!STOREFRONT_TOKEN) {
+  const privateToken = privateStorefrontToken();
+  const publicToken = publicStorefrontToken();
+  if (!privateToken && !publicToken) {
     console.error("[shopify-reset-password] Missing Storefront Access Token in environment.");
     return new Response(
       JSON.stringify({
@@ -288,13 +329,18 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
   }
 
   // 7. Execute Shopify Storefront API customerResetByUrl Mutation
+  const shopifyHeaders: Record<string, string> = { "Content-Type": "application/json" };
+  if (privateToken) {
+    shopifyHeaders["Shopify-Storefront-Private-Token"] = privateToken;
+    if (clientIp) shopifyHeaders["Shopify-Storefront-Buyer-IP"] = clientIp;
+  } else {
+    shopifyHeaders["X-Shopify-Storefront-Access-Token"] = publicToken;
+  }
+
   try {
-    const shopifyRes = await fetch(SHOPIFY_ENDPOINT, {
+    const shopifyRes = await fetch(shopifyEndpoint(), {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Shopify-Storefront-Access-Token": STOREFRONT_TOKEN,
-      },
+      headers: shopifyHeaders,
       body: JSON.stringify({
         query: CUSTOMER_RESET_BY_URL,
         variables: {
@@ -302,6 +348,7 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
           password,
         },
       }),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     if (!shopifyRes.ok) {
@@ -428,16 +475,21 @@ export async function handleCustomerResetPassword(request: Request): Promise<Res
       { status: 400, headers: securityHeaders },
     );
   } catch (err) {
+    // DOMException is not an `instanceof Error` on every runtime, so check the name directly.
+    const errName = (err as { name?: unknown } | null)?.name;
+    const timedOut = errName === "TimeoutError" || errName === "AbortError";
     console.error(
-      "[shopify-reset-password] Unexpected error during password reset execution:",
-      err instanceof Error ? err.message : err,
+      timedOut
+        ? "[shopify-reset-password] Shopify did not respond in time."
+        : "[shopify-reset-password] Unexpected error during password reset execution:",
+      (err as { message?: unknown } | null)?.message ?? err,
     );
     return new Response(
       JSON.stringify({
         ok: false,
         error: "A network or server error occurred. Please try again in a moment.",
       }),
-      { status: 500, headers: securityHeaders },
+      { status: timedOut ? 504 : 500, headers: securityHeaders },
     );
   }
 }

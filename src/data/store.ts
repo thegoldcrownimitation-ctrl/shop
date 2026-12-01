@@ -10,6 +10,25 @@ export const brand = {
     "Front side of Kalol Highway, opposite Satyamev Hospital, Hiramoti Society, Chandkheda, Ahmedabad, Gujarat 382424",
 };
 
+// ─── Shipping promise ─────────────────────────────────────────────────────────
+
+/**
+ * Free-delivery meter shown in the cart drawer. The threshold is compared with the bag's
+ * merchandise amount after discounts, which is what Shopify's "order price" shipping-rate
+ * condition uses. It must match a free rate in Shopify Admin → Settings → Shipping and delivery;
+ * set `freeShippingThreshold` to null to hide the meter entirely.
+ *
+ * TODO: the ₹1,999 threshold and the "Express" wording are pending confirmation from the store
+ * owner against the live Shopify shipping rates. Update both here once confirmed.
+ */
+export const shipping: {
+  freeShippingThreshold: number | null;
+  freeShippingLabel: string;
+} = {
+  freeShippingThreshold: 1999,
+  freeShippingLabel: "FREE Express Delivery",
+};
+
 // ─── Shopify-enriched product variant type ────────────────────────────────────
 
 export interface ProductVariant {
@@ -70,7 +89,8 @@ export const categories = [
   {
     slug: "necklaces",
     name: "Necklaces",
-    image: "https://cdn.shopify.com/s/files/1/1024/6239/0644/collections/a-diamond-necklace-and-earrings-on-display-photo.jpg?v=1789724313",
+    image:
+      "https://cdn.shopify.com/s/files/1/1024/6239/0644/collections/a-diamond-necklace-and-earrings-on-display-photo.jpg?v=1789724313",
   },
   {
     slug: "earrings",
@@ -80,19 +100,21 @@ export const categories = [
   {
     slug: "bracelets",
     name: "Bracelets",
-    image: "https://cdn.shopify.com/s/files/1/1024/6239/0644/collections/SV-203-0003.webp?v=1789724297",
+    image:
+      "https://cdn.shopify.com/s/files/1/1024/6239/0644/collections/SV-203-0003.webp?v=1789724297",
   },
   {
     slug: "bangles",
     name: "Bangles",
-    image: "https://cdn.shopify.com/s/files/1/1024/6239/0644/collections/5e8be5eddeb41d2900856e91eb51ab07.jpg?v=1790066051",
+    image:
+      "https://cdn.shopify.com/s/files/1/1024/6239/0644/collections/5e8be5eddeb41d2900856e91eb51ab07.jpg?v=1790066051",
   },
   {
     slug: "ring",
     name: "Rings",
-    image: "https://cdn.shopify.com/s/files/1/1024/6239/0644/collections/360_F_964560682_1uhlInnvWIsxnVbJo99O7p82rDg2muNY.jpg?v=1789724278",
+    image:
+      "https://cdn.shopify.com/s/files/1/1024/6239/0644/collections/360_F_964560682_1uhlInnvWIsxnVbJo99O7p82rDg2muNY.jpg?v=1789724278",
   },
-
 ];
 
 // No static dummy products! Store starts empty until fetched dynamically from Shopify.
@@ -100,9 +122,18 @@ export const products: Product[] = [];
 
 // ─── Formatters ───────────────────────────────────────────────────────────────
 
-export const money = (value: number, currencyCode = "INR") =>
-  new Intl.NumberFormat("en-IN", {
+/**
+ * Formats a price. Whole amounts render without decimals (₹1,499); amounts with
+ * paise keep them (₹499.50) instead of being silently rounded. Both min and max
+ * fraction digits are set together: setting only max below the currency default
+ * (2 for INR) throws a RangeError on older Safari.
+ */
+export const money = (value: number, currencyCode = "INR") => {
+  const digits = Math.round(value * 100) % 100 === 0 ? 0 : 2;
+  return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: currencyCode,
-    maximumFractionDigits: 0,
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
   }).format(value);
+};

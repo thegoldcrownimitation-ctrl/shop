@@ -6,7 +6,7 @@ export const Route = createFileRoute("/faq")({
   head: () =>
     pageHead(
       `${contentTitles["faq"]} | The Gold Crown`,
-      "Faq information for The Gold Crown imitation jewellery, Ahmedabad. Pre-launch information and verified contact links.",
+      "Answers to common questions about ordering, shipping, payments, jewellery care and returns at The Gold Crown.",
       "/faq",
     ),
 });
